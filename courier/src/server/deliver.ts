@@ -1,17 +1,25 @@
-// The courier's one job: once a minute, read the newest posts of each followed account and hand the new ones to Captain Guild.
+// The courier's one job: once a minute, find the newest posts of each followed account and hand the new ones to Captain Guild.
+//
+// Each account's posts are found two ways: Reddit's list of the account's posts, and the newest posts of the communities the courier
+// watches. An account that hides its posts from its profile leaves its list empty, and a Reddit search by its name finds nothing. Its
+// posts still appear in the communities it posted them in. Only the followed accounts' posts are kept from a community's list.
 //
 // A post counts as handed over only when Discord took every part of it. Anything that fails stays unsent and is tried again on the
 // next run. The bot ignores a post it already has, so sending one twice does no harm.
 import { reddit, redis, settings } from "@devvit/web/server";
-import { DAY_SECONDS, deliveryAddress, messagesFor, parseAccounts, parseWebhookUrl, payloadFor, type Payload, type PostLike } from "../shared/protocol";
+import type { Post } from "@devvit/web/server";
+import { OLDEST_SECONDS, candidates, deliveryAddress, messagesFor, parseAccounts, parseCommunities, parseWebhookUrl, payloadFor, type Payload, type PostLike } from "../shared/protocol";
 import { PRESET } from "./preset";
 
 const BUDGET_MS = 20_000; // Reddit gives a request 30 seconds, and a run stops well short of that
 const FETCH_TIMEOUT_MS = 8_000;
 const LISTING = 25;
+const COMMUNITY_LISTING = 100; // the most one request returns. A busy community takes about that many posts in half a day.
+const DEEP_LISTING = 500; // once an hour, five requests reach back about three days, for a post that showed up late
 const KEPT = 300; // how many handed-over posts are remembered for each account
 const HOUR_MS = 60 * 60 * 1000;
 const BEAT_KEY = "beat";
+const DEEP_KEY = "deep";
 
 function describe(error: unknown): string {
   if (!(error instanceof Error)) return String(error);
@@ -34,57 +42,96 @@ export async function deliverAll(): Promise<void> {
   if (!rawAddress || !rawAccounts) return; // installed but not set up yet
   const webhook = parseWebhookUrl(rawAddress);
   const accounts = parseAccounts(rawAccounts);
+  const communities = parseCommunities((await settings.get<string>("communities")) || PRESET.communities);
   // A run with nothing new says nothing, so one line an hour shows in the log that the courier is still running.
   if (started - Number((await redis.get(BEAT_KEY)) ?? 0) > HOUR_MS) {
     await redis.set(BEAT_KEY, String(started));
-    console.log(`deliver: running, and following ${accounts.map((account) => `u/${account}`).join(", ")}`);
+    const watching = communities.length > 0 ? `, and watching ${communities.map((community) => `r/${community}`).join(", ")}` : "";
+    console.log(`deliver: running, and following ${accounts.map((account) => `u/${account}`).join(", ")}${watching}`);
   }
+  // Once an hour the read reaches further back. A deeper read that fails is not tried again until the next hour, so the reads between stay at 100.
+  const deep = communities.length > 0 && started - Number((await redis.get(DEEP_KEY)) ?? 0) > HOUR_MS;
+  if (deep) await redis.set(DEEP_KEY, String(started));
+  const watched = await watchedPosts(communities, accounts, deep ? DEEP_LISTING : COMMUNITY_LISTING);
   for (const account of accounts) {
     if (Date.now() - started > BUDGET_MS) {
       console.log("deliver: out of time, and the rest waits for the next run");
       return;
     }
     try {
-      await deliverAccount(account, webhook, started);
+      await deliverAccount(account, webhook, started, watched);
     } catch (error) {
       console.error(`deliver: u/${account} failed: ${describe(error)}`); // one account failing must not stop the others
     }
   }
 }
 
-async function deliverAccount(account: string, webhook: URL, started: number): Promise<void> {
+type Watched = { posts: Post[]; read: boolean };
+
+/** The followed accounts' posts among the newest posts of each watched community. Every other post is dropped here. `read` is true when at
+ *  least one community answered. A community that fails is left out of this run. */
+async function watchedPosts(communities: string[], accounts: string[], limit: number): Promise<Watched> {
+  const followed = new Set(accounts.map((account) => account.toLowerCase()));
+  const reads = await Promise.allSettled(
+    communities.map((community) => reddit.getNewPosts({ subredditName: community, limit, pageSize: COMMUNITY_LISTING }).all()),
+  );
+  const watched: Watched = { posts: [], read: false };
+  reads.forEach((outcome, index) => {
+    if (outcome.status === "rejected") {
+      console.error(`deliver: r/${communities[index]} could not be read: ${describe(outcome.reason)}`);
+      return;
+    }
+    watched.read = true;
+    watched.posts.push(...outcome.value.filter((post) => followed.has((post.authorName ?? "").toLowerCase())));
+  });
+  return watched;
+}
+
+/** Every post Reddit shows for the account: its own list together with what the watched communities show. */
+async function postsOf(account: string, watched: Watched, first: boolean): Promise<Post[]> {
+  try {
+    return [...(await reddit.getPostsByUser({ username: account, sort: "new", limit: LISTING, pageSize: LISTING }).all()), ...watched.posts];
+  } catch (error) {
+    // The first look has to see the account's own list, or posts left out of it would later go out as new.
+    if (first || !watched.read) throw error;
+    console.error(`deliver: Reddit's list of u/${account}'s posts failed, and the watched communities stood in: ${describe(error)}`);
+    return watched.posts;
+  }
+}
+
+async function deliverAccount(account: string, webhook: URL, started: number, watched: Watched): Promise<void> {
   const name = account.toLowerCase();
   const sentKey = `sent:${name}`;
   const seededKey = `seeded:5:${name}`; // a new number here makes every account's first look, and its check, run again
-  const posts = await reddit.getPostsByUser({ username: account, sort: "new", limit: LISTING, pageSize: LISTING }).all();
+  const first = !(await redis.get(seededKey));
+  const posts = await postsOf(account, watched, first);
 
-  if (!(await redis.get(seededKey))) {
+  if (first) {
     // The first look at an account. What is already there is remembered, so installing the courier floods nobody.
-    if (posts.length > 0) {
-      await redis.zAdd(sentKey, ...posts.map((post) => ({ member: post.id, score: seconds(post.createdAt) })));
+    const own = candidates(account, posts, 0);
+    if (own.length > 0) {
+      await redis.zAdd(sentKey, ...own.map((post) => ({ member: post.id, score: seconds(post.createdAt) })));
     }
     // The newest post goes out once all the same, as a check that the courier reaches the bot. The bot relays only posts made after it
     // began following the account, so an older one is taken in and goes no further. Until this check gets through, the first look repeats.
-    console.log(`deliver: Reddit lists for u/${account}: ${posts.slice(0, 5).map((post) => `${post.id} ${post.createdAt.toISOString()}${post.removed ? " removed" : ""}`).join(", ")}`);
-    // A post pinned to the account's profile leads the list whatever its age, so the newest is found by its time.
-    const newest = posts.filter((post) => !post.removed).sort((first, second) => second.createdAt.getTime() - first.createdAt.getTime())[0];
+    // A post pinned to the account's profile leads Reddit's list whatever its age, so the newest is found by its time.
+    const newest = own[own.length - 1];
+    console.log(`deliver: Reddit shows for u/${account}: ${own.slice(-5).reverse().map((post) => `${post.id} ${post.createdAt.toISOString()}`).join(", ") || "no post"}`);
     if (newest && !(await send(webhook, payloadFor(newest as PostLike), started))) {
       console.error(`deliver: the first delivery for u/${account} did not get through, and it is tried again next minute`);
       return;
     }
     await redis.set(seededKey, String(Date.now()));
-    console.log(`deliver: now following u/${account}, with ${posts.length} earlier posts on record, and ${newest ? newest.id : "no post"} handed over as the check`);
+    console.log(`deliver: now following u/${account}, with ${own.length} earlier posts on record, and ${newest ? newest.id : "no post"} handed over as the check`);
     return;
   }
 
-  const oldest = Date.now() / 1000 - DAY_SECONDS;
+  // A post Reddit showed late, or one a failed run missed, still goes out while it is under two weeks old.
   const fresh = [];
-  for (const post of posts) {
-    if (post.removed || seconds(post.createdAt) < oldest) continue;
+  for (const post of candidates(account, posts, Date.now() / 1000 - OLDEST_SECONDS)) {
     const known = await redis.zScore(sentKey, post.id);
     if (known === undefined || known === null) fresh.push(post);
   }
-  fresh.sort((first, second) => first.createdAt.getTime() - second.createdAt.getTime());
 
   for (const post of fresh) {
     if (Date.now() - started > BUDGET_MS) return;

@@ -590,7 +590,7 @@ class RelayTest(GatewayTest):
         await self.round()
         self.assertEqual([message["content"].splitlines()[0] for message in self.sent()], ["# First post", "# Second post"], "oldest first, however long they waited")
 
-    async def test_a_post_that_waited_more_than_a_day_is_passed_over(self):
+    async def test_a_post_that_waited_more_than_two_weeks_is_passed_over(self):
         await self.follow()
         self.serve(entry("1aaaaa", "Stale", "<p>x</p>", at=self.now - 60))
         original = self.bot.http.request
@@ -1107,6 +1107,28 @@ class RelayTest(GatewayTest):
         await self.deliver(hook_id, delivery({**payload_for("1ccccc", at=self.now - 20), "author": "OtherMaker", "title": "Wrong name on it", "link": link_of("1ccccc")}))
         self.assertEqual([message["content"].splitlines()[0] for message in self.sent()], ["# Wrong name on it"], "it goes to the feed of the account it names")
         self.assertEqual(len(self.cleared()), 3)
+
+    async def test_a_post_the_courier_finds_late_still_goes_out_within_two_weeks(self):
+        hook_id = await self.courier()
+        await self.follow(since=30 * 86400)
+        await self.deliver(hook_id, delivery(payload_for("1aaaaa", title="Five days late", at=self.now - 5 * 86400)))
+        await self.deliver(hook_id, delivery(payload_for("1bbbbb", title="Fifteen days late", at=self.now - 15 * 86400)))
+        self.assertEqual([message["content"].splitlines()[0] for message in self.sent()], ["# Five days late"])
+        self.assertEqual(MAX_AGE, 14 * 86400, "the courier's OLDEST_SECONDS is the same")
+
+    async def test_a_late_post_is_held_against_what_went_out_the_day_it_was_posted(self):
+        hook_id = await self.courier()
+        await self.follow(since=30 * 86400)
+        await self.follow("OtherMaker", since=30 * 86400)
+        await self.deliver(hook_id, delivery(payload_for("1aaaaa", title="Holiday notice", at=self.now - 30)))
+        posted = self.now
+        self.now += 6 * 86400
+        await self.deliver(hook_id, delivery({**payload_for("1bbbbb", title="Holiday  NOTICE", at=posted + 600), "author": "OtherMaker"}))  # the same announcement, found six days late
+        await self.deliver(hook_id, delivery({**payload_for("1ccccc", title="Holiday notice", at=self.now - 3 * 86400), "author": "OtherMaker"}))  # posted three days after the first
+        self.assertEqual([message["content"].splitlines()[0] for message in self.sent()], ["# Holiday notice", "# Holiday notice"])
+        rows = {row["post_key"]: (row["state"], row["note"]) for row in await self.rows()}
+        self.assertEqual(rows["t3_1bbbbb"], ("skipped", SAME_TITLE))
+        self.assertEqual(rows["t3_1ccccc"], ("sent", None))
 
     async def test_deliveries_made_while_the_bot_was_away_are_read_when_it_is_back(self):
         hook_id = await self.courier()

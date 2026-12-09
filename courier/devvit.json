@@ -38,6 +38,13 @@
         "helpText": "Reddit account names, separated by commas, such as u/example. Up to 10.",
         "placeholder": "u/example",
         "validationEndpoint": "/internal/settings/accounts"
+      },
+      "communities": {
+        "type": "string",
+        "label": "Communities to watch",
+        "helpText": "Communities the followed accounts post in, such as r/example. Up to 5. Each minute the courier reads their newest posts and keeps only the followed accounts' posts. An account that hides its posts from its profile is found only here.",
+        "placeholder": "r/example",
+        "validationEndpoint": "/internal/settings/communities"
       }
     }
   },

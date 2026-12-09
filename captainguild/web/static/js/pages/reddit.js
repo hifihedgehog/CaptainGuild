@@ -163,7 +163,7 @@ function Courier({ data, onChanged }) {
   });
   const show = () => run(async () => setAddress((await api.get('/reddit/intake')).address));
   const drop = () => run(async () => {
-    const sure = await confirmDialog({ title: 'Remove the courier?', body: 'Its delivery address stops working and its webhook is deleted. Accounts are still read from their feeds.', confirm: 'Remove', danger: true });
+    const sure = await confirmDialog({ title: 'Remove the courier?', body: 'Its delivery address stops working and its webhook is deleted. Posts stop arriving until a courier is set up again.', confirm: 'Remove', danger: true });
     if (!sure) return;
     await api.del('/reddit/intake');
     setAddress(null);
@@ -171,7 +171,7 @@ function Courier({ data, onChanged }) {
     onChanged();
   });
   return html`<${Card} icon="radio" title="Courier">
-    <p class="muted">A courier is a second source of posts: a small app on Reddit's developer platform, uploaded under your own Reddit account, that hands each new post to a webhook in a channel you pick here. The bot reads each delivery from that channel and clears it once the post is on record. With a courier, posts arrive whether or not an account's feed answers. The app and its setup steps are in the courier folder of this bot's source.</p>
+    <p class="muted">The courier brings in the posts. It is a small app on Reddit's developer platform, uploaded under your own Reddit account, that finds each account's posts in the account's own list and among the newest posts of the communities it watches. It hands each new post to a webhook in a channel you pick here. The bot reads each delivery from that channel and clears it once the post is on record. The app and its setup steps are in the courier folder of this bot's source.</p>
     ${!intake.reads_text && html`<${Notice} kind="warn">This bot runs without the Message Content intent, so it can't read what a courier delivers.<//>`}
     ${!data.admin && html`<p class="muted">Only the server owner or an Administrator sets up the courier.</p>`}
     ${data.admin && html`

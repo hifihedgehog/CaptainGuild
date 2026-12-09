@@ -10,8 +10,11 @@
 export const PROTOCOL = 1;
 export const CHUNK = 3900; // an embed's description holds 4,096 characters
 export const DAY_SECONDS = 24 * 60 * 60;
+export const OLDEST_SECONDS = 14 * DAY_SECONDS; // the oldest a post can be and still go out. The bot's MAX_AGE is the same.
 export const MAX_ACCOUNTS = 10;
+export const MAX_COMMUNITIES = 5;
 const ACCOUNT = /^[A-Za-z0-9_-]{3,20}$/;
+const COMMUNITY = /^[A-Za-z0-9_]{2,21}$/;
 const WEBHOOK_PATH = /^\/api\/webhooks\/\d{15,21}\/[A-Za-z0-9_-]{30,}$/;
 
 /** The fields of a post the courier reads. Reddit's own Post object has all of them. */
@@ -31,6 +34,7 @@ export type PostLike = {
   nsfw?: boolean | undefined;
   spoiler?: boolean | undefined;
   removed?: boolean | undefined;
+  removedByCategory?: string | undefined;
 };
 
 export type Payload = {
@@ -143,6 +147,23 @@ export function messagesFor(payload: Payload): WebhookBody[] {
   }));
 }
 
+/**
+ * The posts worth handing over out of everything Reddit showed for one account: the account's own, each once, neither removed nor
+ * deleted, and made since `oldest` (seconds), oldest first. The account's list and a community's list can both show one post, a
+ * community's list holds everyone's posts, and Reddit still hands back a post that was removed or deleted, with the reason in
+ * `removedByCategory`.
+ */
+export function candidates<T extends PostLike>(account: string, found: T[], oldest: number): T[] {
+  const byId = new Map<string, T>();
+  for (const post of found) {
+    if ((post.authorName ?? "").toLowerCase() !== account.toLowerCase()) continue;
+    if (post.removed || post.removedByCategory) continue;
+    if (post.createdAt.getTime() / 1000 < oldest) continue;
+    byId.set(post.id, post);
+  }
+  return [...byId.values()].sort((first, second) => first.createdAt.getTime() - second.createdAt.getTime());
+}
+
 /** The account names in the setting: separated by commas or spaces, with or without u/ in front. Throws with a sentence when one isn't a name. */
 export function parseAccounts(raw: unknown): string[] {
   if (typeof raw !== "string") return [];
@@ -154,6 +175,20 @@ export function parseAccounts(raw: unknown): string[] {
     if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name);
   }
   if (names.length > MAX_ACCOUNTS) throw new Error(`The courier follows up to ${MAX_ACCOUNTS} accounts. This names ${names.length}.`);
+  return names;
+}
+
+/** The community names in the setting: separated by commas or spaces, with or without r/ in front. Throws with a sentence when one isn't a name. */
+export function parseCommunities(raw: unknown): string[] {
+  if (typeof raw !== "string") return [];
+  const names: string[] = [];
+  for (const piece of raw.split(/[\s,]+/)) {
+    const name = piece.replace(/^\/?r\//i, "");
+    if (!name) continue;
+    if (!COMMUNITY.test(name)) throw new Error(`"${piece}" is not a Reddit community name. A name is 2 to 21 letters, numbers and underscores.`);
+    if (!names.some((known) => known.toLowerCase() === name.toLowerCase())) names.push(name);
+  }
+  if (names.length > MAX_COMMUNITIES) throw new Error(`The courier watches up to ${MAX_COMMUNITIES} communities. This names ${names.length}.`);
   return names;
 }
 

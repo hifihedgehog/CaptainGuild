@@ -2,7 +2,7 @@
 // The fixed values below are also asserted by Captain Guild's tests (tests/test_reddit.py), so both sides agree on the format.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { CHUNK, checksum, chunksOf, decode, deliveryAddress, encode, messagesFor, parseAccounts, parseWebhookUrl, payloadFor } from "../src/shared/protocol.ts";
+import { CHUNK, OLDEST_SECONDS, candidates, checksum, chunksOf, decode, deliveryAddress, encode, messagesFor, parseAccounts, parseCommunities, parseWebhookUrl, payloadFor } from "../src/shared/protocol.ts";
 
 const LINK = "https://www.reddit.com/r/example/comments/abc123/hello/";
 const ENCODED =
@@ -55,6 +55,24 @@ test("a gallery, a video and a crosspost carry what the bot needs, in a fixed or
   assert.deepEqual([bare.html, bare.text, bare.nsfw], ["", "", false]);
 });
 
+test("what the account's list and a community's list show comes down to the account's own live posts, each once, oldest first", () => {
+  const now = 1794000000;
+  const at = (secondsAgo: number) => new Date((now - secondsAgo) * 1000);
+  const listed = [post({ id: "t3_new", createdAt: at(60) }), post({ id: "t3_pinned", createdAt: at(OLDEST_SECONDS - 60) })];
+  const community = [
+    post({ id: "t3_new", createdAt: at(60) }),
+    post({ id: "t3_private", createdAt: at(3 * 86400), authorName: "EXAMPLE" }),
+    post({ id: "t3_other", createdAt: at(30), authorName: "Someone" }),
+    post({ id: "t3_deleted", createdAt: at(40), removedByCategory: "author" }),
+    post({ id: "t3_gone", createdAt: at(45), authorName: "[deleted]" }), // how Reddit returns a post its author deleted, with no category
+    post({ id: "t3_removed", createdAt: at(50), removed: true }),
+    post({ id: "t3_stale", createdAt: at(OLDEST_SECONDS + 60) }),
+  ];
+  assert.deepEqual(candidates("example", [...listed, ...community], now - OLDEST_SECONDS).map((found) => found.id), ["t3_pinned", "t3_private", "t3_new"]);
+  assert.deepEqual(candidates("example", community, 0).map((found) => found.id), ["t3_stale", "t3_private", "t3_new"]);
+  assert.deepEqual(candidates("example", [], 0), []);
+});
+
 test("the accounts setting reads names in the forms people type", () => {
   assert.deepEqual(parseAccounts("u/Example, /u/Other_One  third-name\nexample"), ["Example", "Other_One", "third-name"]);
   assert.deepEqual(parseAccounts(""), []);
@@ -62,6 +80,16 @@ test("the accounts setting reads names in the forms people type", () => {
   assert.throws(() => parseAccounts("ok_name, no"), /not a Reddit account name/);
   assert.throws(() => parseAccounts("has.dot"), /not a Reddit account name/);
   assert.throws(() => parseAccounts(Array.from({ length: 11 }, (_, index) => `name${index}`).join(",")), /up to 10 accounts/);
+});
+
+test("the communities setting reads names in the forms people type", () => {
+  assert.deepEqual(parseCommunities("r/Example, /r/other_one  third\nexample u_SomeAccount"), ["Example", "other_one", "third", "u_SomeAccount"]);
+  assert.deepEqual(parseCommunities(""), []);
+  assert.deepEqual(parseCommunities(undefined), []);
+  assert.throws(() => parseCommunities("fine, has-dash"), /not a Reddit community name/);
+  assert.throws(() => parseCommunities("x"), /not a Reddit community name/);
+  assert.throws(() => parseCommunities("a".repeat(22)), /not a Reddit community name/);
+  assert.throws(() => parseCommunities(Array.from({ length: 6 }, (_, index) => `place${index}`).join(",")), /up to 5 communities/);
 });
 
 test("only a Discord webhook address is taken as the delivery address", () => {

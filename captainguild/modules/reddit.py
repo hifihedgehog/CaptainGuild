@@ -10,8 +10,9 @@ one read a minute from one address. Accounts take turns. The other is a courier:
 courier folder beside this package, that hands each new post to a Discord webhook in a channel the server names. Either source alone is
 enough, and a post that arrives by both goes out once.
 
-Only posts made after an account was followed are relayed, and none older than a day. A post with the same title as one that went
-to the same channel that day is passed over, since one announcement is often posted in several communities, or by two accounts of one company.
+Only posts made after an account was followed are relayed, and none older than two weeks, so a post a source finds late still goes out.
+A post with the same title as one that went to the same channel within a day is passed over, since one announcement is often posted in
+several communities, or by two accounts of one company.
 
 Progress is saved as each message lands, so a restart partway through a long post carries on with the next message. A post Discord can't
 take right now, for a missing permission or an outage, waits and is tried again each minute. A message Discord refuses for what it holds
@@ -50,7 +51,8 @@ MAX_FEEDS = 10
 MAX_ROLES = 5
 POSTS_KEPT = 200  # how many relayed posts a feed remembers, which is also how it knows a post went out before
 KEEP_SECONDS = 30 * 86400
-MAX_AGE = 86400
+MAX_AGE = 14 * 86400  # the oldest a post can be and still go out. The courier's OLDEST_SECONDS is the same.
+SAME_DAY = 86400
 POSTS_PER_ROUND = 3
 LOOKUP_TRIES = 5
 LONGEST_BACKOFF = 1800
@@ -68,9 +70,9 @@ POSTABLE = (discord.ChannelType.text, discord.ChannelType.news)
 COURIER_NAME = "Reddit courier"
 CHANNEL_GONE = "The channel for this account's posts no longer exists."
 NOT_PINGED = "Posted, but the roles weren't pinged. The bot needs Mention Everyone in that channel, or Manage Roles and a place above each role, and each role has to exist."
-SAME_TITLE = "Passed over: a post with the same title went to this channel earlier in the day."
-TOO_OLD = "Passed over: it waited more than a day to go out."
-NO_ACCOUNT = "Reddit has no feed for that account. Check the name."
+SAME_TITLE = "Passed over: a post with the same title went to this channel within a day of it."
+TOO_OLD = "Passed over: it waited more than two weeks to go out."
+NO_ACCOUNT = "Reddit gives no feed for this account, so its posts come only through a courier."
 SLOWED = "Reddit asked the bot to slow down, so the next read waits."
 
 
@@ -377,10 +379,12 @@ class RedditPosts(Module):
         if await self.db.scalar("SELECT 1 FROM reddit_posts WHERE feed_id = ? AND post_key = ?", (feed["id"], post.key)):
             return False
         now = self._clock()
-        # The same title in the same channel within a day is the same announcement, whichever of the followed accounts posted it.
+        # The same title in the same channel within a day is the same announcement, whichever of the followed accounts posted it. A post
+        # found late is also held against what went out within a day of when it was posted.
+        at = post.at if post.at is not None else now
         recent = await self.db.all(
-            "SELECT p.title FROM reddit_posts p JOIN reddit_feeds f ON f.id = p.feed_id WHERE f.guild_id = ? AND f.channel_id = ? AND p.found_at > ? AND p.state != 'skipped'",
-            (feed["guild_id"], feed["channel_id"], now - MAX_AGE),
+            "SELECT p.title FROM reddit_posts p JOIN reddit_feeds f ON f.id = p.feed_id WHERE f.guild_id = ? AND f.channel_id = ? AND p.state != 'skipped' AND (p.found_at > ? OR p.found_at BETWEEN ? AND ?)",
+            (feed["guild_id"], feed["channel_id"], now - SAME_DAY, at - SAME_DAY, at + SAME_DAY),
         )
         twin = any(title_key(row["title"]) == title_key(post.title) for row in recent)
         added = await self.db.run(
