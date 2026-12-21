@@ -89,6 +89,23 @@ class RoundsTest(LoopCase):
         self.assertEqual(answer.status, "error")  # it still sent no words
         self.assertEqual(answer.rounds, 2)
 
+    async def test_a_turn_that_ends_without_words_is_asked_for_its_reply_once(self):
+        silent = self.model.message([{"type": "thinking", "thinking": "", "signature": "kept"}], "end_turn")
+        self.model.reply(self.model.tool("search_wiki", {"query": "nozzle"}), silent, self.model.text("Unscrew it. [S2]"))
+        answer = await self.ask(max_rounds=2, model="claude-opus-5-6")
+        self.assertEqual((answer.status, answer.text, answer.rounds), ("ok", "Unscrew it. [1]", 3), "the last round gets one more when it says nothing")
+        asked, before = self.model.requests[2], self.model.requests[1]
+        self.assertEqual(asked["tool_choice"], {"type": "none"})
+        self.assertEqual(asked["messages"][:-2], before["messages"], "what was sent before goes back unchanged")
+        self.assertEqual((asked["messages"][-2]["role"], asked["messages"][-2]["content"][0]["signature"]), ("assistant", "kept"), "the thinking goes back as it came")
+        self.assertEqual(asked["messages"][-1], {"role": "user", "content": engine.NO_REPLY})
+        self.model.reply(silent, silent)
+        answer = await self.ask()
+        self.assertEqual((answer.status, answer.text, answer.rounds), ("error", "", 2), "it's asked once")
+        self.model.reply(self.model.message([], "end_turn"), self.model.text("Let it cool."))
+        self.assertEqual((await self.ask()).text, "Let it cool.")
+        self.assertEqual([part["role"] for part in self.model.requests[-1]["messages"]], ["user", "user"], "a turn with nothing in it isn't sent back")
+
     async def test_a_paused_turn_goes_back_and_keeps_its_words(self):
         self.model.reply(self.model.message([{"type": "text", "text": "First part. "}], "pause_turn"), self.model.text("Second part."))
         answer = await self.ask()
@@ -115,6 +132,28 @@ class RoundsTest(LoopCase):
         self.assertEqual((await self.ask()).status, "too_long")
         self.model.reply(self.model.text("Enough words to send.", stop_reason="max_tokens"))
         self.assertEqual((await self.ask()).status, "ok")
+
+    def mismatch(self, **usage):
+        """A round that stopped in the middle of a strict tool's call, because the call never matched the tool's schema."""
+        cut = self.model.tool("search_wiki", {"query": "noz"}, words="Let me look that", **usage)
+        cut["stop_reason"] = "schema_enforcement_failed"
+        return cut
+
+    async def test_a_call_that_never_matched_its_schema_is_dropped_and_the_round_sent_again(self):
+        self.model.reply(self.mismatch(input_tokens=500, output_tokens=40), self.model.tool("search_wiki", {"query": "nozzle"}, input_tokens=500, output_tokens=60),
+                         self.model.text("Unscrew it. [S2]", input_tokens=700, output_tokens=50))
+        with self.assertLogs("captainguild.core.answers.engine", level="WARNING") as caught:
+            answer = await self.ask(model="claude-sonnet-5-6")
+        self.assertEqual((answer.status, answer.text, answer.rounds, answer.tool_calls), ("ok", "Unscrew it. [1]", 3, 1), "the cut-off call didn't run")
+        self.assertEqual(self.model.requests[1]["messages"], self.model.requests[0]["messages"], "nothing from the dropped round goes back")
+        self.assertAlmostEqual(answer.cost, (1700 * 2.00 + 150 * 10.00) / 1_000_000, msg="the dropped round is billed")
+        self.assertEqual(len(caught.output), 1)
+
+    async def test_a_second_mismatch_ends_the_answer_without_its_words(self):
+        self.model.reply(self.mismatch(), self.mismatch())
+        with self.assertLogs("captainguild.core.answers.engine", level="WARNING"):
+            answer = await self.ask(model="claude-opus-5-6")
+        self.assertEqual((answer.status, answer.text, answer.rounds, answer.tool_calls), ("error", "", 2, 0))
 
     async def test_every_round_streams_with_room_for_thinking_at_max_effort(self):
         self.model.reply(self.model.tool("search_wiki", {"query": "nozzle"}), self.model.text("Unscrew it. [S2]"))
@@ -316,7 +355,8 @@ class CostTest(unittest.TestCase):
 
     def test_the_price_list(self):
         # List prices per million tokens: input, output, cache write, cache read.
-        expected = {"claude-haiku-5-5": 0.10 + 0.50 + 0.125 + 0.01, "claude-sonnet-5-5": 2.00 + 10.00 + 2.50 + 0.20,
+        expected = {"claude-haiku-5-5": 0.10 + 0.50 + 0.125 + 0.01, "claude-sonnet-5-6": 2.00 + 10.00 + 2.50 + 0.10,
+                    "claude-opus-5-6": 4.00 + 20.00 + 5.00 + 0.20, "claude-sonnet-5-5": 2.00 + 10.00 + 2.50 + 0.10,
                     "claude-opus-5-5": 4.00 + 20.00 + 5.00 + 0.20, "claude-opus-5": 5.00 + 25.00 + 6.25 + 0.50}
         self.assertEqual(set(engine.PRICES), set(expected))
         small = {"input_tokens": 50_000, "output_tokens": 1_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}

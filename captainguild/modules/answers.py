@@ -73,6 +73,7 @@ ROUNDS = {"how_do_i": 8, "brainstorm": 6, "ask": 8, "make_model": modelmaker.MAX
 # up inside it. Measured against a real wiki on Nov. 8, 2026: at Max effort with no budget, /make_model, /brainstorm and /how_do_i each
 # had a round use all 64,000 tokens thinking on one of the models, with nothing sent back, and /brainstorm took over ten minutes on
 # another. With this budget, all 34 runs of those commands finished, at every model and effort tried, the slowest in 271 seconds.
+# The two 5.6 models finished all six of theirs at Max on Dec. 21, 2026, the slowest in 244 seconds.
 # /ask finished at Max on each of its models with none, in 338 seconds at most, and the web pages it reads would count against one.
 # Automatic answers run as /how_do_i.
 TASK_BUDGETS = {"make_model": 40000, "brainstorm": 40000, "how_do_i": 40000}
@@ -233,14 +234,14 @@ SCHEMA = Schema({
     # Only models the bot knows the price of, so the cost log and the monthly budget read right.
     "models": Schema({
         "how_do_i": Field("claude-haiku-5-5", choice(*MODEL_CHOICES["how_do_i"])),
-        "brainstorm": Field("claude-sonnet-5-5", choice(*MODEL_CHOICES["brainstorm"])),
-        "ask": Field("claude-sonnet-5-5", choice(*MODEL_CHOICES["ask"])),
-        "make_model": Field("claude-sonnet-5-5", choice(*MODEL_CHOICES["make_model"])),
+        "brainstorm": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["brainstorm"])),
+        "ask": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["ask"])),
+        "make_model": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["make_model"])),
     }),
     "efforts": Schema({
         "how_do_i": Field("high", choice(*EFFORTS)),
-        "brainstorm": Field("high", choice(*EFFORTS)),
-        "ask": Field("high", choice(*EFFORTS)),
+        "brainstorm": Field("medium", choice(*EFFORTS)),
+        "ask": Field("medium", choice(*EFFORTS)),
         "make_model": Field("medium", choice(*EFFORTS)),
     }),
     "footers": Schema({command: Field(prompts.FOOTERS[command], text(500)) for command in COMMANDS}),
@@ -1058,8 +1059,8 @@ class Answers(Module):
         await self.bot.settings.save(guild_id, self.key, {"enabled": True, "sources": [row], "auto_answer_forums": [forum] if forum else [],
                                                           "subject": {**prompts.SUBJECT, "community": "the Demo Server", "maker": "Sample"}})
         await self.copies.load(source)
-        samples = [("how_do_i", "ok", "claude-haiku-5-5", 0.0029), ("ask", "ok", "claude-sonnet-5-5", 0.0912), ("brainstorm", "redirect", "claude-sonnet-5-5", 0.0061),
-                   ("auto_answer", "ok", "claude-haiku-5-5", 0.0035), ("make_model", "ok", "claude-sonnet-5-5", 0.0442)]
+        samples = [("how_do_i", "ok", "claude-haiku-5-5", 0.0029), ("ask", "ok", "claude-sonnet-5-6", 0.0912), ("brainstorm", "redirect", "claude-sonnet-5-6", 0.0061),
+                   ("auto_answer", "ok", "claude-haiku-5-5", 0.0035), ("make_model", "ok", "claude-sonnet-5-6", 0.0442)]
         for number, (command, status, model, cost) in enumerate(samples):
             await self.db.run(
                 "INSERT INTO answer_costs (guild_id, user_id, command, status, model, rounds, tool_calls, input_tokens, output_tokens, cost, seconds, at) "

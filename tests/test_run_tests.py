@@ -32,7 +32,8 @@ class SharesTest(unittest.TestCase):
         self.assertEqual(runner.shares(list(size), 2, size), runner.shares(list(reversed(size)), 2, size))
 
     def test_a_module_that_hangs_is_stopped_and_shows_where_it_waits(self):
-        with tempfile.TemporaryDirectory() as root, tempfile.TemporaryDirectory() as logs:
+        # On Windows the stopped process can hold both folders a moment after the runner returns.
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as root, tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as logs:
             (Path(root) / "tests").mkdir()
             (Path(root) / "tests" / "__init__.py").write_text("", encoding="utf-8")
             (Path(root) / "tests" / "test_sleepy.py").write_text(

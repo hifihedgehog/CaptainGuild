@@ -82,7 +82,9 @@ def main() -> int:
     print(f"Running {len(chosen)} of {len(names)} test modules, {max(1, args.jobs)} at once.", flush=True)
     failed = []
     total = 0
-    with tempfile.TemporaryDirectory() as folder, concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool:
+    # A module stopped for running too long can hold its log open a moment longer on Windows, and that shouldn't cost the run its result.
+    with (tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder,
+          concurrent.futures.ThreadPoolExecutor(max_workers=max(1, args.jobs)) as pool):
         running = [pool.submit(run, name, Path(folder), args.module_seconds) for name in chosen]
         for done in concurrent.futures.as_completed(running):
             name, code, seconds, count, log = done.result()

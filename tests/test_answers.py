@@ -256,7 +256,7 @@ class OtherCommandsTest(AnswersCase):
         self.model.reply(self.model.tool("draw_sketch", {"svg": SVG, "caption": "The bracket"}), self.model.text("Print it flat. [S9]"))
         await self.slash("brainstorm", idea="A wall bracket for my spool holder, please draw it")
         first = self.model.requests[0]
-        self.assertEqual((first["model"], first["output_config"]["effort"]), ("claude-sonnet-5-5", "high"))
+        self.assertEqual((first["model"], first["output_config"]["effort"]), ("claude-sonnet-5-6", "medium"))
         self.assertEqual(first["system"], prompts.fill(prompts.BRAINSTORM, WORDS) + "\n\n" + prompts.fill(prompts.RULES, WORDS))
         self.assertEqual([tool["name"] for tool in first["tools"]], ["search_wiki", "read_wiki_page", "draw_sketch"])
         card = self.last_card()
@@ -280,8 +280,8 @@ class OtherCommandsTest(AnswersCase):
         self.model.reply(self.model.text("Check the shop."))
         await self.slash("ask", question="Which filament holds up best outdoors?")
         first = self.model.requests[0]
-        self.assertEqual(first["model"], "claude-sonnet-5-5")
-        self.assertEqual(first["output_config"], {"effort": "high"}, "the web pages /ask reads would count against a budget, and it fits at Max without one")
+        self.assertEqual(first["model"], "claude-sonnet-5-6")
+        self.assertEqual(first["output_config"], {"effort": "medium"}, "the web pages /ask reads would count against a budget, and it fits at Max without one")
         self.assertNotIn("anthropic-beta", self.model.headers[0])
         self.assertEqual(first["system"], prompts.fill(prompts.ASK, WORDS) + "\n\n" + prompts.fill(prompts.RULES, WORDS))
         self.assertEqual(first["tools"][-1], {"type": "web_search_20260209", "name": "web_search", "max_uses": 5, "blocked_domains": ["wiki.example.org"]})
@@ -297,7 +297,7 @@ class OtherCommandsTest(AnswersCase):
         with mock.patch.object(modelmaker, "available", lambda: True), mock.patch.object(modelmaker, "run_held", OpenScad()):
             await self.slash("make_model", description="A clip that holds the end of a filament spool")
         first = self.model.requests[0]
-        self.assertEqual((first["model"], first["output_config"]["effort"], first["max_tokens"]), ("claude-sonnet-5-5", "medium", 64000))
+        self.assertEqual((first["model"], first["output_config"]["effort"], first["max_tokens"]), ("claude-sonnet-5-6", "medium", 64000))
         self.assertEqual(first["output_config"]["task_budget"], {"type": "tokens", "total": 40000})
         self.assertIn("task-budgets-2026-03-13", self.model.headers[0]["anthropic-beta"])
         self.assertEqual(first["system"], prompts.fill(prompts.MAKE_MODEL, WORDS) + "\n\n" + prompts.fill(prompts.RULES, WORDS))
@@ -933,8 +933,8 @@ class DefaultsTest(unittest.TestCase):
         defaults = Answers.schema.defaults()
         self.assertFalse(defaults["enabled"])
         self.assertEqual((defaults["daily_limit"], defaults["auto_answer_daily_limit"], defaults["monthly_limit"]), (25, 200, 200))
-        self.assertEqual(defaults["models"], {"how_do_i": "claude-haiku-5-5", "brainstorm": "claude-sonnet-5-5", "ask": "claude-sonnet-5-5", "make_model": "claude-sonnet-5-5"})
-        self.assertEqual(defaults["efforts"], {"how_do_i": "high", "brainstorm": "high", "ask": "high", "make_model": "medium"})
+        self.assertEqual(defaults["models"], {"how_do_i": "claude-haiku-5-5", "brainstorm": "claude-sonnet-5-6", "ask": "claude-sonnet-5-6", "make_model": "claude-sonnet-5-6"})
+        self.assertEqual(defaults["efforts"], {"how_do_i": "high", "brainstorm": "medium", "ask": "medium", "make_model": "medium"})
         self.assertEqual((pack.ROUNDS, pack.BURST_COUNT, pack.BURST_SECONDS, pack.CONCURRENCY), ({"how_do_i": 8, "brainstorm": 6, "ask": 8, "make_model": 8}, 3, 60.0, 3))
         self.assertEqual(defaults["commands"], {"how_do_i": True, "brainstorm": True, "ask": True, "make_model": True}, "a server has all four until it picks")
         for field in ("descriptions", "hints", "instructions"):
@@ -1052,11 +1052,11 @@ class DashboardTest(BotTest):
         self.assertIn("models.how_do_i", body["fields"])
         status, body = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"ask": "claude-haiku-5-5"}})
         self.assertEqual(status, 400, "Haiku 5.5 can't run /ask's web search")
-        status, _ = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"how_do_i": "claude-opus-5-5", "ask": "claude-opus-5"}})
+        status, _ = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"how_do_i": "claude-opus-5-5", "brainstorm": "claude-opus-5-6", "ask": "claude-opus-5", "make_model": "claude-sonnet-5-6"}})
         self.assertEqual(status, 200)
         status, body = await self.call(self.admin, "GET", "/answers/status")
-        self.assertEqual(body["model_choices"]["ask"], ["claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
-        self.assertEqual(body["model_choices"]["how_do_i"], ["claude-haiku-5-5", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
+        self.assertEqual(body["model_choices"]["ask"], ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
+        self.assertEqual(body["model_choices"]["how_do_i"], ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
 
     async def test_at_most_five_sources(self):
         rows = [{**WIKI_ROW, "name": f"Wiki {number}", "address": f"https://wiki{number}.example.org/sitemap.xml"} for number in range(6)]

@@ -35,6 +35,7 @@ MAX_TOKENS = 64000  # thinking counts toward this, and at Max effort it can pass
 READ_SECONDS = 1200.0
 CONNECT_SECONDS = 10.0
 CLIENT_RETRIES = 2
+SCHEMA_RETRIES = 1  # rounds one answer sends again after a tool call that never matched the tool's schema
 ANSWER_SECONDS = 25 * 60  # the most one request takes, every round together
 TASK_BUDGET_BETA = "task-budgets-2026-03-13"
 LAST_ROUND_AFTER = 10 * 60  # a round that starts later than this has to answer from what it has
@@ -45,12 +46,15 @@ READ_BUDGET = 300_000  # characters of wiki passages one answer reads, about 75,
 TOO_MANY_CALLS = "This answer has used every tool call it gets. Answer from what you have now."
 CALLS_USED = "This answer can't call {tool} again. Answer from what you have now."
 READ_ALL = "This answer has read as much of the wiki as it can. Answer from what you've read."
+NO_REPLY = "Your turn ended without a reply. Write the reply now, from what you already have."
 
 # List prices in dollars per million tokens (input, output, cache write, cache read), for the cost each request logs and the monthly
 # budget. These are the models a server can choose. A model missing here is priced as the dearest one listed, so the estimate errs high.
 PRICES = {
     "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
-    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.20),
+    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 0.10),
+    "claude-opus-5-6": (4.00, 20.00, 5.00, 0.20),
+    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
     "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
     "claude-opus-5": (5.00, 25.00, 6.25, 0.50),
 }
@@ -59,7 +63,7 @@ LONG_PROMPT_TOKENS = 100_000
 LONG_PRICES = {"claude-haiku-5-5": (0.50, 2.50, 0.625, 0.05)}
 PRICE_WEB_SEARCH = 0.01  # $10 per 1,000 searches
 # The models /ask can use. Its web search tool, web_search_20260209, runs on these and not on Haiku 5.5.
-WEB_SEARCH_MODELS = ("claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5")
+WEB_SEARCH_MODELS = ("claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5")
 
 
 def token_cost(model: str, used: Any) -> float:
@@ -324,6 +328,8 @@ async def converse(client: Any, library: Library, question: str, *, system: str,
     handlers = handlers or {}
     tool_limits = tool_limits or {}
     called: Counter = Counter()
+    mismatched = 0  # rounds whose tool call never matched the tool's schema
+    asked_again = False  # whether a turn that ended without words has been asked for its reply
     answer = Answer(status="ok", model=model)
     sources = Sources(library)
     messages: list[dict] = [{"role": "user", "content": question}]
@@ -337,8 +343,8 @@ async def converse(client: Any, library: Library, question: str, *, system: str,
     started = time.monotonic()
     try:
         async with asyncio.timeout(ANSWER_SECONDS):
-            for round_number in range(1, max_rounds + 1):
-                last_round = round_number == max_rounds or time.monotonic() - started >= LAST_ROUND_AFTER
+            for round_number in range(1, max_rounds + 2):  # the round past max_rounds is for a last round that has to be asked again
+                last_round = asked_again or round_number >= max_rounds or time.monotonic() - started >= LAST_ROUND_AFTER
                 response = await final_message(
                     client,
                     model=model,
@@ -359,6 +365,15 @@ async def converse(client: Any, library: Library, question: str, *, system: str,
                 server_tools = getattr(response.usage, "server_tool_use", None)
                 if server_tools is not None:
                     answer.usage["web_search_requests"] += getattr(server_tools, "web_search_requests", 0) or 0
+                if response.stop_reason == "schema_enforcement_failed":
+                    # Sonnet 5.6 and Opus 5.6 stop here when a call to a strict tool never matches the tool's schema. The round is billed,
+                    # and what it holds is cut short, so none of it is used or sent back. The same round sent again can work.
+                    mismatched += 1
+                    log.warning("Round %d of an answer on %s stopped with a tool call that never matched its schema", round_number, model)
+                    if mismatched > SCHEMA_RETRIES:
+                        answer.status = "error"
+                        return answer
+                    continue
                 collect_web_pages(response.content, web_pages)
 
                 if response.stop_reason == "refusal":
@@ -400,6 +415,14 @@ async def converse(client: Any, library: Library, question: str, *, system: str,
 
                 reply_blocks = kept_text(response.content, reply_blocks)
                 text = web_tags(cited_text(reply_blocks, sources), web_pages, sources)
+                if not text.strip() and response.stop_reason == "end_turn" and not asked_again:
+                    # A turn can end after its thinking with no reply. Opus 5.6 at Max effort did that on /ask's last round, which has no
+                    # tools. The turn goes back with a message that asks for the reply, since a finished turn sent back alone stays finished.
+                    asked_again = True
+                    if response.content:
+                        messages.append({"role": "assistant", "content": response.content})
+                    messages.append({"role": "user", "content": NO_REPLY})
+                    continue
                 if auto and is_word(text, SKIP_WORD, 200):
                     answer.status = "skipped"
                     return answer

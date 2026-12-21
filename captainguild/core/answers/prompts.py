@@ -214,7 +214,7 @@ RENDER_TOOL = {
     "strict": True,
 }
 
-WEB_SEARCHES = 5  # per question, at about a cent each
+WEB_SEARCHES = 5  # in one request, at about a cent each. An answer takes several requests, and 17 searches is the most one has used.
 _PLACEHOLDER = re.compile(r"\{([a-z_]+)\}")
 
 
