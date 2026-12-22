@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -57,6 +59,14 @@ class BundledFilesTest(unittest.TestCase):
 
 
 class RequirementsTest(unittest.TestCase):
+    def test_nothing_uses_the_part_of_pillow_the_audit_passes_over(self):
+        """The audit in .github/workflows/tests.yml makes an exception for CVE-2026-137940, a crash in ImageMath. It holds while neither the
+        code nor a package it loads uses that."""
+        self.assertEqual([path.name for path in PROGRAM.rglob("*.py") if "ImageMath" in path.read_text(encoding="utf-8")], [])
+        code = "import sys; from captainguild.modules import load_all; load_all(); print('PIL.Image' in sys.modules, 'PIL.ImageMath' in sys.modules)"
+        done = subprocess.run([sys.executable, "-c", code], cwd=ROOT, capture_output=True, text=True, timeout=120)
+        self.assertEqual(done.stdout.split(), ["True", "False"], done.stderr[-500:])
+
     def test_time_zones_come_with_the_packages(self):
         self.assertRegex((ROOT / "requirements.txt").read_text(encoding="utf-8"), r"(?m)^tzdata")
         self.assertRegex((ROOT / "requirements.lock").read_text(encoding="utf-8"), r"(?m)^tzdata==")

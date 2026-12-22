@@ -50,4 +50,6 @@ jobs:
         with:
           python-version: "3.13"
       - run: pip install pip-audit==2.10.1
-      - run: pip-audit --require-hashes --disable-pip -r requirements.lock
+      # CVE-2026-137940 is a crash in Pillow's ImageMath, with no fixed version out yet. Nothing here uses ImageMath, and
+      # tests/test_third_party.py fails if that changes. Drop the exception once requirements.lock has a fixed Pillow.
+      - run: pip-audit --require-hashes --disable-pip -r requirements.lock --ignore-vuln CVE-2026-137940
