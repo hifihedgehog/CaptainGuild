@@ -19,6 +19,9 @@ Each request costs the host money. The host names the servers that may use its k
 any other server the pack can't be switched on. Within a server, only the owner or an Administrator changes these settings, and a
 monthly budget, when the server sets one, stops answers once the month's spend reaches it. The key is the only secret: the host puts
 it in .env as ANTHROPIC_API_KEY.
+
+The model behind each command is a setting. The bot looks for new models once an hour, and offers each command the ones that take its
+request (core/answers/newmodels.py). A command stays on its model until someone picks another.
 """
 from __future__ import annotations
 
@@ -42,12 +45,13 @@ from discord import app_commands
 from discord.ext import commands
 
 from ..core import access
-from ..core.answers import engine, modelmaker, prompts, screening, servers
+from ..core.answers import engine, modelmaker, newmodels, prompts, screening, servers
+from ..core.answers.catalog import EFFORTS, catalog
 from ..core.answers.wiki import CRAWL, SITEMAP, Copies, Library, Shelf, Source
 from ..core.answers.wiki import MIGRATIONS as WIKI_MIGRATIONS
 from ..core.module import Module, requires
 from ..core.outside import Outside
-from ..core.validate import Field, Invalid, Schema, boolean, choice, http_url, integer, list_of, snowflakes, text, whole_number
+from ..core.validate import Check, Field, Invalid, Schema, boolean, choice, http_url, integer, list_of, snowflakes, text, whole_number
 from ..web.api import ApiError
 
 log = logging.getLogger(__name__)
@@ -77,16 +81,17 @@ ROUNDS = {"how_do_i": 8, "brainstorm": 6, "ask": 8, "make_model": modelmaker.MAX
 # /ask finished at Max on each of its models with none, in 338 seconds at most, and the web pages it reads would count against one.
 # Automatic answers run as /how_do_i.
 TASK_BUDGETS = {"make_model": 40000, "brainstorm": 40000, "how_do_i": 40000}
-EFFORTS = ("low", "medium", "high", "xhigh", "max")
 BURST_COUNT = 3
 BURST_SECONDS = 60.0
 BURSTS_REMEMBERED = 10_000
 CONCURRENCY = 3  # requests answered at once across every server, and the rest wait their turn
 REQUEST_SCREEN_SECONDS = 2.0  # Discord drops an interaction with no answer in 3 seconds, so a slow check lets the request through
 REFRESH_KIND = "answers.refresh"
-REFRESH_CHECK_SECONDS = 3600  # how often the bot looks for a source whose update is due
+REFRESH_CHECK_SECONDS = 3600  # how often the bot looks for a source whose update is due, and for new models
 FIRST_REFRESH_SECONDS = 60
 COSTS_KEEP_SECONDS = 70 * 86400
+CATALOG_KEY = "answers.models"  # where the models the bot has found are kept
+NO_SERVER = 0  # the cost log's server for a new model's trial, which no server's budget pays for
 THREADS_REMEMBERED = 2000
 POST_MIN_WORDS = 5  # "Help" and a photo gives the model nothing to search for
 POST_MAX_CHARS = 1500
@@ -166,7 +171,12 @@ MIGRATIONS = [
     "ALTER TABLE answer_uses ADD COLUMN redirects INTEGER NOT NULL DEFAULT 0;",
 ]
 
-MODEL_CHOICES = {command: engine.WEB_SEARCH_MODELS if command == "ask" else tuple(engine.PRICES) for command in COMMANDS}
+
+def model_for(command: str) -> Check:
+    """A model this command can use. The list is read at each check, since the bot adds to it as new models come out."""
+    def check(value: Any) -> str:
+        return choice(*catalog.known(command))(value)
+    return check
 
 
 def path_prefix(value: Any) -> str:
@@ -233,10 +243,10 @@ SCHEMA = Schema({
     "monthly_limit": Field(200, integer(0, 100_000)),  # dollars a month, across every command and automatic answers. 0 is no budget.
     # Only models the bot knows the price of, so the cost log and the monthly budget read right.
     "models": Schema({
-        "how_do_i": Field("claude-haiku-5-5", choice(*MODEL_CHOICES["how_do_i"])),
-        "brainstorm": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["brainstorm"])),
-        "ask": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["ask"])),
-        "make_model": Field("claude-sonnet-5-6", choice(*MODEL_CHOICES["make_model"])),
+        "how_do_i": Field("claude-haiku-5-5", model_for("how_do_i")),
+        "brainstorm": Field("claude-sonnet-5-6", model_for("brainstorm")),
+        "ask": Field("claude-sonnet-5-6", model_for("ask")),
+        "make_model": Field("claude-sonnet-5-6", model_for("make_model")),
     }),
     "efforts": Schema({
         "how_do_i": Field("high", choice(*EFFORTS)),
@@ -255,6 +265,8 @@ SCHEMA = Schema({
     # cites sources and sets the reply's length and language stays as the bot needs it.
     "instructions": Schema({command: Field("", text(PROMPT_MAX)) for command in COMMANDS}),
 })
+# A new model is tried with each command's request as a new server would send it.
+TRIAL_SETTINGS = {**SCHEMA.defaults(), "sources": [{"name": "the wiki", "address": "https://example.com/"}]}
 
 
 def utc_day(moment: float | None = None) -> int:
@@ -374,6 +386,7 @@ class Answers(Module):
         self._mentions: dict[int, dict[str, str]] = {}
         self._tasks: set[asyncio.Task] = set()
         self._refreshing: asyncio.Task | None = None
+        self._looking: asyncio.Task | None = None
         self._warmed = False
 
     # ---- start and stop ----
@@ -384,6 +397,7 @@ class Answers(Module):
             await self.bot.timers.schedule(REFRESH_KIND, time.time() + FIRST_REFRESH_SECONDS, {}, key="all")
         self.bot.settings.listen(self.key, self._settings_saved)
         self._spawn(self._load_copies())
+        await self._load_catalog()
 
     async def cog_unload(self) -> None:
         for task in list(self._tasks):
@@ -485,6 +499,8 @@ class Answers(Module):
         await self.bot.timers.schedule(REFRESH_KIND, time.time() + REFRESH_CHECK_SECONDS, {}, key="all")
         if self._refreshing is None or self._refreshing.done():
             self._refreshing = self._spawn(self.refresh_due_sources())
+        if self._looking is None or self._looking.done():
+            self._looking = self._spawn(self.look_for_models())
 
     async def refresh_due_sources(self, now: float | None = None) -> None:
         """Update each source in use whose time has come, one after another, then clear what's past keeping."""
@@ -508,6 +524,37 @@ class Answers(Module):
         await self.db.run("DELETE FROM answer_uses WHERE day < ?", (today - 1,))
         await self.db.run("DELETE FROM answer_auto_days WHERE day < ?", (today - 1,))
         await self.db.run("DELETE FROM answer_costs WHERE at < ?", (now - COSTS_KEEP_SECONDS,))
+
+    # ---- new models ----
+
+    async def _load_catalog(self) -> None:
+        """The models found before this start, and a look right away when there has never been one."""
+        saved = await self.db.scalar("SELECT value FROM kv WHERE key = ?", (CATALOG_KEY,))
+        try:
+            catalog.load(json.loads(saved) if saved else None)
+        except (AttributeError, KeyError, TypeError, ValueError):
+            log.warning("The saved list of new AI models couldn't be read, so the bot starts it over", exc_info=True)
+            catalog.load(None)
+        if catalog.looked_at is None:
+            self._looking = self._spawn(self.look_for_models())
+
+    async def look_for_models(self) -> None:
+        """Look for new models, while the host has a key and a server here uses the pack."""
+        if not self.api_key() or not any(self.on_in(guild_id) for guild_id in self.bot.settings.guilds_with(self.key)):
+            return
+        try:
+            await newmodels.look(catalog, self._client(), self.outside, self._try_model, self._keep_catalog, commands=COMMANDS, now=time.time())
+        except anthropic.APIError as error:
+            log.warning("The AI service didn't send its list of models: %s", error)
+
+    async def _try_model(self, model: str, command: str) -> None:
+        """Send a command's request to a model once, and log what it cost."""
+        started = time.monotonic()
+        result = await newmodels.trial(self._client(), model=model, **self._request(command, TRIAL_SETTINGS))
+        await self.record(NO_SERVER, None, "model_trial", result, time.monotonic() - started, where=f"for=/{command}")
+
+    async def _keep_catalog(self) -> None:
+        await self.db.run("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value", (CATALOG_KEY, json.dumps(catalog.saved())))
 
     # ---- what a request needs ----
 
@@ -563,9 +610,14 @@ class Answers(Module):
             tools.append(prompts.RENDER_TOOL)
         return tools
 
+    def _request(self, command: str, settings: dict) -> dict:
+        """What a command sends the model besides its prompt and the question. A trial of a new model sends the same."""
+        return {"effort": settings["efforts"][command], "tools": self._tools(command, settings), "task_budget": TASK_BUDGETS.get(command),
+                "max_tokens": modelmaker.MAX_TOKENS if command == "make_model" else engine.MAX_TOKENS}
+
     async def ask_model(self, command: str, question: str, settings: dict, library: Library, *, auto: bool = False) -> engine.Answer:
         """Run one request. /how_do_i and /brainstorm send off-purpose questions to /ask, and the last two can draw."""
-        model, effort = settings["models"][command], settings["efforts"][command]
+        model = settings["models"][command]
         if not library.shelves:
             return engine.Answer(status="unavailable", model=model)
         values = self.wording(settings)
@@ -579,10 +631,8 @@ class Answers(Module):
         if command == "make_model":
             handlers["render_model"] = modelmaker.render_model
         return await engine.converse(
-            self._client(), library, question, system=prompts.joined(*parts), tools=self._tools(command, settings), model=model, effort=effort,
-            max_rounds=ROUNDS[command], auto=auto, redirect=command in ("how_do_i", "brainstorm"), handlers=handlers,
-            max_tokens=modelmaker.MAX_TOKENS if command == "make_model" else engine.MAX_TOKENS, tool_limits={"render_model": modelmaker.MAX_RENDERS},
-            task_budget=TASK_BUDGETS.get(command),
+            self._client(), library, question, system=prompts.joined(*parts), model=model, **self._request(command, settings), max_rounds=ROUNDS[command],
+            auto=auto, redirect=command in ("how_do_i", "brainstorm"), handlers=handlers, tool_limits={"render_model": modelmaker.MAX_RENDERS},
         )
 
     # ---- limits ----
@@ -1005,7 +1055,8 @@ class Answers(Module):
         words = automod.cfg(req.guild_id)["words"] if automod is not None else None
         return {
             "allowed": servers.allowed(req.guild_id),
-            "model_choices": {command: list(models) for command, models in MODEL_CHOICES.items()},
+            "model_choices": {command: catalog.choices(command, settings["models"][command]) for command in COMMANDS},
+            "new_models": catalog.news(),
             "key_set": bool(self.api_key()),
             "message_text": bool(self.bot.reads_message_text),
             "models_ready": modelmaker.available(),

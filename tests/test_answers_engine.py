@@ -13,6 +13,7 @@ from unittest import mock
 import httpx2
 
 from captainguild.core.answers import engine, prompts
+from captainguild.core.answers.catalog import BUILT_IN
 from captainguild.core.answers.engine import Answer, converse
 from captainguild.core.answers.wiki import CRAWL, Library, Shelf, Source, WikiIndex
 from tests.answer_fakes import ScriptedModel
@@ -358,7 +359,7 @@ class CostTest(unittest.TestCase):
         expected = {"claude-haiku-5-5": 0.10 + 0.50 + 0.125 + 0.01, "claude-sonnet-5-6": 2.00 + 10.00 + 2.50 + 0.10,
                     "claude-opus-5-6": 4.00 + 20.00 + 5.00 + 0.20, "claude-sonnet-5-5": 2.00 + 10.00 + 2.50 + 0.10,
                     "claude-opus-5-5": 4.00 + 20.00 + 5.00 + 0.20, "claude-opus-5": 5.00 + 25.00 + 6.25 + 0.50}
-        self.assertEqual(set(engine.PRICES), set(expected))
+        self.assertEqual(set(BUILT_IN), set(expected))
         small = {"input_tokens": 50_000, "output_tokens": 1_000, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0}
         for model, total in expected.items():
             self.assertAlmostEqual(engine.token_cost(model, {key: value // 100 for key, value in self.MILLION.items()}) * 100, total, msg=model)

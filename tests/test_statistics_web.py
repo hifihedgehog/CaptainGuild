@@ -431,7 +431,10 @@ class Pages(Seeded):
         self.assertTrue(data["breakdown"])
         self.assertFalse(data["present_only"])
         online = [value for value in data["online"] if value is not None]
-        self.assertEqual(online, [(20 / 2 + 12) / 2])  # both readings fall in one day: the average of each quarter hour's average
+        days: dict[int, list[float]] = {}  # each quarter hour's average, by day. From 1:00 to 1:15 UTC the two readings are a day apart.
+        for slot, average in ((self.seed.now_slot - 5, 20 / 2), (self.seed.now_slot - 4, 12)):
+            days.setdefault(slot // 96, []).append(average)
+        self.assertEqual(online, [sum(day) / len(day) for day in days.values()])
 
     async def test_apps(self):
         data = await self.get("/statistics/apps")

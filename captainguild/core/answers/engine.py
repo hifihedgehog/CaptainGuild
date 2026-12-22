@@ -24,6 +24,7 @@ from xml.etree import ElementTree
 
 import anthropic
 
+from .catalog import token_cost
 from .prompts import DECLINE_WORD, REDIRECT_WORD, SKIP_WORD
 from .wiki import PAGE_CHAR_LIMIT, Library, Section
 
@@ -48,31 +49,7 @@ CALLS_USED = "This answer can't call {tool} again. Answer from what you have now
 READ_ALL = "This answer has read as much of the wiki as it can. Answer from what you've read."
 NO_REPLY = "Your turn ended without a reply. Write the reply now, from what you already have."
 
-# List prices in dollars per million tokens (input, output, cache write, cache read), for the cost each request logs and the monthly
-# budget. These are the models a server can choose. A model missing here is priced as the dearest one listed, so the estimate errs high.
-PRICES = {
-    "claude-haiku-5-5": (0.10, 0.50, 0.125, 0.01),
-    "claude-sonnet-5-6": (2.00, 10.00, 2.50, 0.10),
-    "claude-opus-5-6": (4.00, 20.00, 5.00, 0.20),
-    "claude-sonnet-5-5": (2.00, 10.00, 2.50, 0.10),
-    "claude-opus-5-5": (4.00, 20.00, 5.00, 0.20),
-    "claude-opus-5": (5.00, 25.00, 6.25, 0.50),
-}
-# A Haiku 5.5 round whose prompt passes this many tokens bills at its long-prompt rates.
-LONG_PROMPT_TOKENS = 100_000
-LONG_PRICES = {"claude-haiku-5-5": (0.50, 2.50, 0.625, 0.05)}
 PRICE_WEB_SEARCH = 0.01  # $10 per 1,000 searches
-# The models /ask can use. Its web search tool, web_search_20260209, runs on these and not on Haiku 5.5.
-WEB_SEARCH_MODELS = ("claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5")
-
-
-def token_cost(model: str, used: Any) -> float:
-    """Dollars for one round's tokens at list prices. The prompt is every input token, cached or not."""
-    prompt = used["input_tokens"] + used["cache_creation_input_tokens"] + used["cache_read_input_tokens"]
-    rates = LONG_PRICES.get(model) if prompt > LONG_PROMPT_TOKENS else None
-    price_in, price_out, price_write, price_read = rates or PRICES.get(model, max(PRICES.values()))
-    return (used["input_tokens"] * price_in + used["output_tokens"] * price_out + used["cache_creation_input_tokens"] * price_write
-            + used["cache_read_input_tokens"] * price_read) / 1_000_000
 
 SKETCH_WIDTH = 1200  # pixels
 SKETCH_MAX_CHARS = 120_000
@@ -294,6 +271,20 @@ def web_tags(text: str, pages: dict, sources: Sources) -> str:
     return _WEB_TAG.sub(replace, text)
 
 
+def round_request(*, model: str, effort: str, system: str, tools: list, max_tokens: int, task_budget: int | None = None) -> dict[str, Any]:
+    """What every round of an answer sends besides its messages and its tool choice."""
+    output_config: dict[str, Any] = {"effort": effort}
+    request = {"model": model, "max_tokens": max_tokens, "system": system, "tools": tools, "output_config": output_config, "cache_control": {"type": "ephemeral"}}
+    if task_budget:
+        output_config["task_budget"] = {"type": "tokens", "total": task_budget}
+        request["betas"] = [TASK_BUDGET_BETA]
+    return request
+
+
+def tokens_used(response: Any) -> dict[str, int]:
+    return {key: getattr(response.usage, key, 0) or 0 for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+
+
 async def final_message(client: Any, **request: Any) -> Any:
     """One round, streamed, and handed back whole, as the call that doesn't stream would give it. A request that names a beta goes
     to the beta endpoint, the one that takes it."""
@@ -335,31 +326,16 @@ async def converse(client: Any, library: Library, question: str, *, system: str,
     messages: list[dict] = [{"role": "user", "content": question}]
     reply_blocks: list = []  # the text blocks of the final reply, which a paused turn can split
     web_pages: dict[str, tuple[str, str]] = {}  # normalized address -> (address, title) from web search results
-    output_config: dict[str, Any] = {"effort": effort}
-    extra: dict[str, Any] = {}
-    if task_budget:
-        output_config["task_budget"] = {"type": "tokens", "total": task_budget}
-        extra["betas"] = [TASK_BUDGET_BETA]
+    request = round_request(model=model, effort=effort, system=system, tools=tools, max_tokens=max_tokens, task_budget=task_budget)
     started = time.monotonic()
     try:
         async with asyncio.timeout(ANSWER_SECONDS):
             for round_number in range(1, max_rounds + 2):  # the round past max_rounds is for a last round that has to be asked again
                 last_round = asked_again or round_number >= max_rounds or time.monotonic() - started >= LAST_ROUND_AFTER
-                response = await final_message(
-                    client,
-                    model=model,
-                    max_tokens=max_tokens,
-                    system=system,
-                    tools=tools,
-                    # On the last round the model has to answer from what it has already read.
-                    tool_choice={"type": "none"} if last_round else {"type": "auto"},
-                    messages=messages,
-                    output_config=output_config,
-                    cache_control={"type": "ephemeral"},
-                    **extra,
-                )
+                # On the last round the model has to answer from what it has already read.
+                response = await final_message(client, **request, tool_choice={"type": "none"} if last_round else {"type": "auto"}, messages=messages)
                 answer.rounds = round_number
-                used = {key: getattr(response.usage, key, 0) or 0 for key in ("input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens")}
+                used = tokens_used(response)
                 answer.usage.update(used)
                 answer.billed += token_cost(model, used)
                 server_tools = getattr(response.usage, "server_tool_use", None)

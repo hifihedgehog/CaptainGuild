@@ -1050,13 +1050,12 @@ class DashboardTest(BotTest):
         status, body = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"how_do_i": "claude-opus-9"}})
         self.assertEqual(status, 400)
         self.assertIn("models.how_do_i", body["fields"])
-        status, body = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"ask": "claude-haiku-5-5"}})
-        self.assertEqual(status, 400, "Haiku 5.5 can't run /ask's web search")
-        status, _ = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"how_do_i": "claude-opus-5-5", "brainstorm": "claude-opus-5-6", "ask": "claude-opus-5", "make_model": "claude-sonnet-5-6"}})
+        status, _ = await self.call(self.admin, "PUT", "/settings/answers", {"models": {"how_do_i": "claude-opus-5-5", "brainstorm": "claude-opus-5-6", "ask": "claude-haiku-5-5", "make_model": "claude-sonnet-5-6"}})
         self.assertEqual(status, 200)
         status, body = await self.call(self.admin, "GET", "/answers/status")
-        self.assertEqual(body["model_choices"]["ask"], ["claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
-        self.assertEqual(body["model_choices"]["how_do_i"], ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"])
+        every = ["claude-haiku-5-5", "claude-sonnet-5-6", "claude-opus-5-6", "claude-sonnet-5-5", "claude-opus-5-5", "claude-opus-5"]
+        self.assertEqual(body["model_choices"], {command: every for command in pack.COMMANDS})
+        self.assertEqual(body["new_models"], {"looked_at": None, "found": []}, "the bot hasn't looked for new ones yet")
 
     async def test_at_most_five_sources(self):
         rows = [{**WIKI_ROW, "name": f"Wiki {number}", "address": f"https://wiki{number}.example.org/sitemap.xml"} for number in range(6)]

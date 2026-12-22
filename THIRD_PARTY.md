@@ -59,7 +59,7 @@ The template language in `captainguild/core/tagscript` follows the behavior of [
 
 ## Outside services
 
-The bot calls these only when someone uses the matching feature. Each one sees the request come from the machine running the bot.
+The bot calls each of these only for the matching feature, when someone uses it or while a server has it on. Each one sees the request come from the machine running the bot.
 
 | Service | Used for | What it receives |
 |---|---|---|
@@ -72,7 +72,8 @@ The bot calls these only when someone uses the matching feature. Each one sees t
 | [The Cat API](https://thecatapi.com/) (`thecatapi.com`), [Cataas](https://cataas.com/) (`cataas.com`), [Dog CEO](https://dog.ceo/) (`dog.ceo`), [RandomDog](https://random.dog/) (`random.dog`), [RandomFox](https://randomfox.ca/) (`randomfox.ca`), [Random-d.uk](https://random-d.uk/) (`random-d.uk`) | `/cute`, which needs no setup | Nothing from the server |
 | [Urban Dictionary](https://www.urbandictionary.com/) (`urbandictionary.com`) | `/fun urbandictionary`, which needs no setup | The word the member typed |
 | [Fortnite-API](https://fortnite-api.com/) (`fortnite-api.com`) | `/games fortnite`, once the bot's host adds a `FORTNITE_API_KEY` | That key, and the player name and platform the member typed |
-| [Anthropic API](https://www.anthropic.com/) (`api.anthropic.com`) | Wiki answers: `/how_do_i`, `/brainstorm`, `/ask`, `/make_model` and answers to new forum posts, once the bot's host adds an `ANTHROPIC_API_KEY` | That key, the member's request or the post's title and first message, and the passages of the server's wiki copies the model reads. For `/ask` the service also searches the web |
+| [Anthropic API](https://www.anthropic.com/) (`api.anthropic.com`) | Wiki answers: `/how_do_i`, `/brainstorm`, `/ask`, `/make_model` and answers to new forum posts, once the bot's host adds an `ANTHROPIC_API_KEY`. While a server has it on, the bot also asks for the list of models once an hour and tries each new one | That key, the member's request or the post's title and first message, and the passages of the server's wiki copies the model reads. For `/ask` the service also searches the web. The list and the trials send nothing from a server |
+| [Anthropic API prices](https://platform.claude.com/docs/en/about-claude/pricing.md) (`platform.claude.com`) | The price of a new AI model, read once an hour until the page has it and once a day after that | Nothing from the server |
 | The wikis and documentation sites a server names on its Wiki answers page | The bot's copies of them, which Wiki answers searches | Requests for their pages, their sitemaps and their `robots.txt`, as often as each source's update schedule says |
 | [Roblox web APIs](https://create.roblox.com/docs/cloud/legacy/users/v1) (`users.roblox.com`, `friends.roblox.com`, `thumbnails.roblox.com`) | `/games roblox`, which needs no setup. The profile link in its answer goes to `www.roblox.com` | The user name the member typed |
 | [pastebin.com](https://pastebin.com/) and [starb.in](https://starb.in/) | A paste link someone gives a tag or embed command | The paste's address |

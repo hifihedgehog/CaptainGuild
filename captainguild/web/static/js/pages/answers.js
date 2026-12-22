@@ -23,6 +23,13 @@ const SUBJECT = [
   { key: 'slicer', label: 'Slicer', help: 'As in "a file they can open in ...".' },
   { key: 'model_site', label: 'Model-sharing site', help: 'Where /make_model sends someone who wants a detailed figure.' },
 ];
+// What a new model still needs, by the word the bot gives for it (core/answers/newmodels.py).
+const WAITING = {
+  limits: "The AI service doesn't say it takes every effort level and a reply as long as these commands allow.",
+  price: 'It waits for the AI service to publish its price.',
+  trial: 'The bot is still trying it.',
+  refused: "It turned down every command's request, and the bot tries it again once a day.",
+};
 const NEW_SOURCE = { name: '', kind: 'sitemap', address: '', prefix: '/', include: [], exclude: [], selector: '', refresh_hours: 24 };
 
 const money = (value) => '$' + Number(value || 0).toFixed(2);
@@ -166,13 +173,24 @@ function Limits({ form, locked }) {
   <//>`;
 }
 
-function Models({ form, locked, choices }) {
+function NewModel({ row }) {
+  const every = row.commands.length === COMMANDS.length;
+  return html`<p class="small"><code>${row.model}</code> <span class="muted">Found ${when(row.found_at)}.
+    ${every && ' On offer for every command.'}
+    ${!every && row.commands.length > 0 && ' On offer for ' + row.commands.map((command) => NAMES[command]).join(', ') + '.'}
+    ${!every && row.commands.length > 0 && !row.waiting && ' It turned down the other commands\' requests.'}
+    ${row.waiting && ' ' + WAITING[row.waiting]}</span></p>`;
+}
+
+function Models({ form, locked, choices, news }) {
   return html`<${Card} icon="bot" title="Models" footer=${html`<${SaveButton} form=${form} />`}>
-    <p class="muted">The model each command asks, and how much it thinks first. A larger model and more effort cost more. /ask doesn't offer Haiku 5.5, which can't run its web search.</p>
+    <p class="muted">The model each command asks, and how much it thinks first. A larger model and more effort cost more. The bot looks for new models every hour, and adds one to a command's list once it has the price and the model has taken that command's request. A command stays on its model until you pick another.</p>
     ${offered(form).map((command) => html`<div class="row" key=${command.key} style=${{ alignItems: 'flex-start' }}>
       <div style=${{ flex: '2 1 220px' }}><${Select} label=${command.label} options=${(choices[command.key] || []).map((value) => ({ value, label: value }))} disabled=${locked} ...${form.bind('models.' + command.key)} /></div>
       <div style=${{ flex: '1 1 120px' }}><${Select} label="Effort" options=${EFFORTS} disabled=${locked} ...${form.bind('efforts.' + command.key)} /></div>
     </div>`)}
+    <p class="muted small" style=${{ marginTop: '12px' }}>${!news.looked_at ? "The bot hasn't looked for new models yet." : 'The bot last looked ' + when(news.looked_at) + (news.found.length ? '.' : ' and found no new models.')}</p>
+    ${news.found.map((row) => html`<${NewModel} key=${row.model} row=${row} />`)}
   <//>`;
 }
 
@@ -241,7 +259,7 @@ function Loaded() {
           <${Subject} form=${form} locked=${!status.is_admin} />
           <${Instructions} form=${form} locked=${!status.is_admin} builtIn=${status.built_in} />
           <${Limits} form=${form} locked=${!status.is_admin} />
-          <${Models} form=${form} locked=${!status.is_admin} choices=${status.model_choices} />
+          <${Models} form=${form} locked=${!status.is_admin} choices=${status.model_choices} news=${status.new_models} />
           <${Wording} form=${form} locked=${!status.is_admin} />
         <//>
       <//>
