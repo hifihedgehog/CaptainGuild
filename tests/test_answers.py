@@ -225,6 +225,7 @@ class SeveralSourcesTest(AnswersCase):
         await self.slash("how_do_i", question="Why does my worn nozzle under-extrude?")
         first = self.model.requests[0]
         self.assertIn("Answer only from the Sample Wiki and the Sample Docs, which you reach", first["system"])
+        self.assertEqual(first["tools"][0]["input_schema"]["properties"]["source"]["enum"], ["every source", "the Sample Wiki", "the Sample Docs"])
         self.assertIn("(the Sample Docs)", self.model.tool_results(1)[0]["content"])
         card = self.last_card()
         self.assertEqual(card["fields"][0]["value"], f"[1] [Nozzle wear]({DOCS}/guide/wear)")

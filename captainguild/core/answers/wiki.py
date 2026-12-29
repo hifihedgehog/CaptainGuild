@@ -511,22 +511,27 @@ class WikiIndex:
             self.pages[url] = (title, numbers)
         self.postings = dict(postings)
         self.lengths = lengths
-        self.average = (sum(lengths) / len(lengths)) if lengths else 1.0
-        total = len(self.sections)
-        self.idf = {token: math.log(1 + (total - len(found) + 0.5) / (len(found) + 0.5)) for token, found in self.postings.items()}
+        self.words = sum(lengths)
 
-    def ranked(self, query: str) -> list[tuple[float, Section]]:
-        """Every section that matches, best first."""
+    def ranked(self, query: str, together: Iterable["WikiIndex"] = ()) -> list[tuple[float, Section]]:
+        """Every section that matches, best first. together is every index one search covers, this one included. A rare word weighs more, and
+        scores from two indexes compare only when a word weighs the same in both, so its weight and the usual section length come from all of
+        them. Weighed alone, a product's own name counts for little in its docs and for much in the one page elsewhere that mentions it."""
+        indexes = tuple(together) or (self,)
+        total = sum(len(index.sections) for index in indexes)
+        average = sum(index.words for index in indexes) / total if total else 1.0
         terms = set(tokenize(query))
         models = {token for token in terms if _MODEL_TOKEN.match(token)}
         terms |= {token[:2] for token in models}  # p1s also matches the P1 family's pages
         scores: dict[int, float] = defaultdict(float)
         for term in terms:
-            idf = self.idf.get(term)
-            if idf is None:
+            found = self.postings.get(term)
+            if found is None:
                 continue
-            for number, count in self.postings[term]:
-                norm = BM25_K1 * (1 - BM25_B + BM25_B * self.lengths[number] / self.average)
+            holding = sum(len(index.postings.get(term, ())) for index in indexes)
+            idf = math.log(1 + (total - holding + 0.5) / (holding + 0.5))
+            for number, count in found:
+                norm = BM25_K1 * (1 - BM25_B + BM25_B * self.lengths[number] / average)
                 scores[number] += idf * count * (BM25_K1 + 1) / (count + norm)
         if models:
             # A query that names a model is about that model. Without this, a general page whose title says "build volume" ranks above
@@ -598,12 +603,14 @@ class Library:
     def names(self) -> list[str]:
         return [shelf.name for shelf in self.shelves]
 
-    def search(self, query: str, limit: int = SEARCH_RESULTS, per_page: int = RESULTS_PER_PAGE) -> list[Section]:
-        if len(self.shelves) == 1:
-            return self.shelves[0].index.search(query, limit, per_page)
+    def search(self, query: str, limit: int = SEARCH_RESULTS, per_page: int = RESULTS_PER_PAGE, *, only: str = "") -> list[Section]:
+        """The best sections across the sources, or from the one named by only. A name no source has searches them all."""
+        indexes = [shelf.index for shelf in self.shelves if shelf.name == only] or [shelf.index for shelf in self.shelves]
+        if len(indexes) == 1:
+            return indexes[0].search(query, limit, per_page)
         merged = []
-        for order, shelf in enumerate(self.shelves):
-            merged += [(-score, order, position, section) for position, (score, section) in enumerate(shelf.index.ranked(query))]
+        for order, index in enumerate(indexes):
+            merged += [(-score, order, position, section) for position, (score, section) in enumerate(index.ranked(query, indexes))]
         merged.sort(key=lambda row: row[:3])
         return pick(((-row[0], row[3]) for row in merged), limit, per_page)
 
@@ -644,19 +651,20 @@ def _blocks(text: str, tag: str) -> list[str]:
     return found
 
 
-def parse_sitemap(xml_text: str, source: Source) -> tuple[dict[str, str | None], list[str]]:
-    """(each page the sitemap lists that the source wants, with its lastmod; the child sitemaps a sitemap index names). Slow on a big
-    sitemap, so the updates run it in a worker thread."""
-    pages: dict[str, str | None] = {}
+def parse_sitemap(xml_text: str, source: Source) -> tuple[dict[str, tuple[str, str | None]], list[str]]:
+    """(each page the sitemap lists that the source wants, with its address as the sitemap spells it and its lastmod; the child sitemaps a
+    sitemap index names). Slow on a big sitemap, so the updates run it in a worker thread."""
+    pages: dict[str, tuple[str, str | None]] = {}
     for entry in _blocks(xml_text, "url"):
         location = re.search(r"<loc>\s*([^<]+?)\s*</loc>", entry)
         if not location:
             continue
-        url = html_text.unescape(location.group(1)).rstrip("/")
+        address = html_text.unescape(location.group(1))
+        url = address.rstrip("/")
         if not source.wants(url):
             continue
         changed = re.search(r"<lastmod>\s*([^<]+?)\s*</lastmod>", entry)
-        pages[url] = changed.group(1) if changed else None
+        pages[url] = (address, changed.group(1) if changed else None)
     children = []
     for entry in _blocks(xml_text, "sitemap"):
         location = re.search(r"<loc>\s*([^<]+?)\s*</loc>", entry)
@@ -671,12 +679,23 @@ class Fetched:
     body: str | None = None
     problem: str = ""  # why nothing answered, in words safe to show
     html: bool = True  # whether the answer says it's a web page
+    url: str = ""  # where the links on the page start from
 
     def failure(self, what: str) -> str:
         """What went wrong, as sentences."""
         if self.status:
             return f"{what} answered with HTTP {self.status}."
         return f"{what} couldn't be reached." + (f" {self.problem}" if self.problem else "")
+
+
+def links_start(asked: str, answered: str) -> str:
+    """The address the links on a page start from. As in a browser that's where the page answered after any redirects, so a site that answers
+    /docs with the page at /docs/ means /docs/setup by "setup". The site itself stays as the source names it, http or https and with or
+    without www, since its pages are wanted and kept under that name. A redirect to some other site's page leaves the address as asked."""
+    here, there = urlsplit(asked), urlsplit(answered)
+    if there.netloc == here.netloc or there.path.rstrip("/") == here.path.rstrip("/"):
+        return here._replace(path=there.path, query=there.query).geturl()
+    return asked
 
 
 async def fetch(outside: Any, url: str, *, max_bytes: int | None = None) -> Fetched:
@@ -689,7 +708,7 @@ async def fetch(outside: Any, url: str, *, max_bytes: int | None = None) -> Fetc
             got = Fetched(reply.status)
             if reply.status == 200:
                 kind = (reply.header("content-type") or "").lower()
-                return Fetched(200, reply.text(), html=not kind or "html" in kind)
+                return Fetched(200, reply.text(), html=not kind or "html" in kind, url=links_start(url, reply.url or url))
             if reply.status != 429 and reply.status < 500:
                 return got
         except OutsideError as error:
@@ -807,7 +826,7 @@ class Copies:
         async with lock, self._turns:
             return await self._refresh(source, outside, force, wanted or (lambda: True))
 
-    async def _sitemap_pages(self, source: Source, outside: Any) -> tuple[dict[str, str | None] | None, str]:
+    async def _sitemap_pages(self, source: Source, outside: Any) -> tuple[dict[str, tuple[str, str | None]] | None, str]:
         """The pages the source's sitemap lists, following one level of sitemap index, or (None, why not)."""
         got = await fetch(outside, source.address, max_bytes=SITEMAP_MAX_BYTES)
         if got.body is None:
@@ -861,7 +880,7 @@ class Copies:
                 if url == start:
                     failed_start.append(got.failure("The start page") if got.body is None else "The start page isn't a web page.")
                 return
-            for link in await asyncio.to_thread(page_links, got.body, url, source):
+            for link in await asyncio.to_thread(page_links, got.body, got.url, source):
                 if same_page(link) in seen:
                     continue
                 if len(seen) >= MAX_PAGES:
@@ -869,7 +888,7 @@ class Copies:
                     continue
                 seen.add(same_page(link))
                 queue.put_nowait(link)
-            extracted = await asyncio.to_thread(extract_page, got.body, url, source.prefix, source.selector)
+            extracted = await asyncio.to_thread(extract_page, got.body, got.url, source.prefix, source.selector)
             if extracted is None:
                 summary["failed"]["no_content"] += 1
             elif await keep(same_page(url), *extracted):
@@ -968,7 +987,7 @@ class Copies:
             if len(sitemap) > MAX_PAGES:
                 summary["left_out"] = len(sitemap) - MAX_PAGES
                 sitemap = dict(sorted(sitemap.items())[:MAX_PAGES])
-            todo = [url for url, changed in sitemap.items() if force or url not in stored or stored[url] != changed]
+            todo = [url for url, (_, changed) in sitemap.items() if force or url not in stored or stored[url] != changed]
             summary["unchanged"] = len(sitemap) - len(todo)
             waiting = set(todo)
             room[0] -= sum(sizes[url] for url in sitemap if url in stored and url not in waiting)
@@ -978,6 +997,8 @@ class Copies:
             stopped: list[str] = []
 
             async def worker() -> None:
+                """Fetch each page as the sitemap spells it, so the links on it resolve the way a browser resolves them, and keep it under its one
+                spelling. A docs site that lists /guide/setup/ links to the page beside it as ../start/."""
                 while not stopped:
                     if not wanted():
                         stopped.append("not wanted")
@@ -986,19 +1007,20 @@ class Copies:
                         url = queue.get_nowait()
                     except asyncio.QueueEmpty:
                         return
-                    got = await fetch(outside, url)
+                    address, changed = sitemap[url]
+                    got = await fetch(outside, address)
                     if got.body is None:
                         summary["failed"][f"http_{got.status}" if got.status else "network"] += 1
                     else:
                         try:
-                            extracted = await asyncio.to_thread(extract_page, got.body, url, source.prefix, source.selector)
+                            extracted = await asyncio.to_thread(extract_page, got.body, got.url, source.prefix, source.selector)
                         except Exception:
                             log.exception("Reading %s failed", url)  # one page can't end the update
                             summary["failed"]["error"] += 1
                         else:
                             if extracted is None:
                                 summary["failed"]["no_content"] += 1
-                            elif not await store(url, extracted[0], extracted[1], sitemap[url]):
+                            elif not await store(url, extracted[0], extracted[1], changed):
                                 summary["left_out"] += 1
                                 stopped.append("full")
                     await asyncio.sleep(FETCH_PAUSE)

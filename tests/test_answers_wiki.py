@@ -11,7 +11,7 @@ from pathlib import Path
 from unittest import mock
 
 from captainguild.core.answers import wiki
-from captainguild.core.answers.wiki import CRAWL, Copies, Library, Shelf, Source, WikiIndex, extract_page, page_links, parse_sitemap, split_sections, tokenize
+from captainguild.core.answers.wiki import CRAWL, Copies, Library, Shelf, Source, WikiIndex, extract_page, links_start, page_links, parse_sitemap, split_sections, tokenize
 from captainguild.core import outside as outside_module
 from captainguild.core.outside import OutsideError, Reply
 from captainguild.db import Database
@@ -229,6 +229,18 @@ class SearchTest(unittest.TestCase):
         single = Library([Shelf("the Example Wiki", wiki_index)])
         self.assertEqual(single.search("plate"), wiki_index.search("plate"), "one source answers exactly as its own index")
 
+    def test_a_word_weighs_the_same_in_every_source_searched_together(self):
+        # Two products with docs of their own. Every page of the second says "Pi", and one page of the first mentions it in passing. Weighed in
+        # each source alone, the word counts for nothing in the second and for a lot in the first, so that one page led every search naming it.
+        docs = Source("https://docs.example.org/", kind=CRAWL)
+        first = self.index([(f"{BASE}/en/page-{n}", f"Page {n}", f"Pick the profile for game {n}.") for n in range(30)]
+                           + [(f"{BASE}/en/updates", "Updates", "The app updates itself. The Pi has docs of its own.")])
+        second = self.index([(f"https://docs.example.org/page-{n}", f"Page {n}", f"The Pi sends report {n} to the computer.") for n in range(30)]
+                            + [("https://docs.example.org/updates", "Updates", "The Pi updates itself. Open the page of the Pi and press Update.")], docs)
+        for shelves in ((first, second), (second, first)):
+            library = Library([Shelf(f"source {number}", index) for number, index in enumerate(shelves)])
+            self.assertEqual([hit.url for hit in library.search("update the Pi", limit=2)], ["https://docs.example.org/updates", f"{BASE}/en/updates"])
+
 
 class HostileSitemapTest(unittest.TestCase):
     """A sitemap comes from any site a server names. One whose tags never close mustn't cost time that grows with the square of its size."""
@@ -243,13 +255,15 @@ class HostileSitemapTest(unittest.TestCase):
 
     def test_well_formed_sitemaps_read_as_before(self):
         xml = sitemap(BASE, {"/en/a": "2026-01-01", "/en/b": None}) + "<sitemapindex><sitemap><loc>https://wiki.example.org/s2.xml</loc></sitemap><sitemap></sitemap></sitemapindex>"
-        self.assertEqual(parse_sitemap(xml, SOURCE), ({f"{BASE}/en/a": "2026-01-01", f"{BASE}/en/b": None}, ["https://wiki.example.org/s2.xml"]))
+        self.assertEqual(parse_sitemap(xml, SOURCE), ({f"{BASE}/en/a": (f"{BASE}/en/a", "2026-01-01"), f"{BASE}/en/b": (f"{BASE}/en/b", None)},
+                                                      ["https://wiki.example.org/s2.xml"]))
 
 
 class SourceTest(unittest.TestCase):
     def test_only_pages_under_the_path_and_through_the_patterns_are_read(self):
         xml = sitemap(BASE, {"/en/a": "2026-01-01", "/en/admin/x": None, "/en/drafts-2": None, "/de/a": None, "/en/b/": None, "/en/c?x=1&amp;y=2": "d"})
-        self.assertEqual(parse_sitemap(xml, SOURCE), ({f"{BASE}/en/a": "2026-01-01", f"{BASE}/en/b": None, f"{BASE}/en/c?x=1&y=2": "d"}, []))
+        self.assertEqual(parse_sitemap(xml, SOURCE), ({f"{BASE}/en/a": (f"{BASE}/en/a", "2026-01-01"), f"{BASE}/en/b": (f"{BASE}/en/b/", None),
+                                                       f"{BASE}/en/c?x=1&y=2": (f"{BASE}/en/c?x=1&y=2", "d")}, []), "each page under its one spelling, with the sitemap's own")
         only = Source(SOURCE.address, prefix="/en/", include=(f"{BASE}/en/a", "/en/c?x=1*"))  # a ? is the character itself
         self.assertEqual(sorted(parse_sitemap(xml, only)[0]), [f"{BASE}/en/a", f"{BASE}/en/c?x=1&y=2"])
         self.assertFalse(SOURCE.wants("https://wiki.example.org.attacker.example/en/a"))
@@ -269,6 +283,17 @@ class SourceTest(unittest.TestCase):
         page = ('<a href="setup">Setup</a> <a href="/guide/setup#top">Setup again</a> <a href="/guide/old/x">Old</a> <a href="/blog/news">Blog</a> '
                 '<a href="https://other.example/guide/a">Other</a> <a href="/guide/manual.pdf">PDF</a> <a href="mailto:x@example.org">Mail</a>')
         self.assertEqual(page_links(page, "https://docs.example.org/guide/", source), ["https://docs.example.org/guide/setup"])
+
+    def test_links_start_where_the_page_answered_on_the_site_the_source_names(self):
+        for asked, answered, start in (
+            ("https://docs.example.org/guide", "https://docs.example.org/guide/", "https://docs.example.org/guide/"),
+            ("https://docs.example.org/old/a", "https://docs.example.org/new/b/?v=2", "https://docs.example.org/new/b/?v=2"),
+            ("http://docs.example.org/guide", "https://docs.example.org/guide/", "http://docs.example.org/guide/"),
+            ("https://example.org/guide", "https://www.example.org/guide/", "https://example.org/guide/"),
+            ("https://example.org/guide/", "https://elsewhere.example/", "https://example.org/guide/"),
+            ("https://docs.example.org/doku.php?id=nozzle", "https://docs.example.org/doku.php?id=nozzle", "https://docs.example.org/doku.php?id=nozzle"),
+        ):
+            self.assertEqual(links_start(asked, answered), start, (asked, answered))
 
     def test_a_link_urljoin_cant_read_is_skipped(self):
         # A placeholder host in brackets isn't an IP address, so urllib raises ValueError for it.
@@ -329,6 +354,21 @@ class SitemapCopyTest(CopyCase):
         self.assertEqual((self.fetched("/en/nozzle"), self.fetched("/en/plate")), (1, 2))
         await self.copies.refresh(SOURCE, self.web, force=True)
         self.assertEqual(self.fetched("/en/nozzle"), 2)
+
+    async def test_links_on_a_page_the_sitemap_lists_with_a_closing_slash_lead_where_a_browser_goes(self):
+        # A docs site that lists /en/guide/setup/ links to the page beside it as ../start/, which means another page without the closing slash.
+        self.pages = {"/en/guide/setup/": "2026-01-01", "/en/guide/start/": "2026-01-01"}
+        self.web.answer(SOURCE.address, sitemap(BASE, self.pages))
+        self.web.answer(BASE + "/en/guide/setup", page_html("Setup", '<p>Read <a href="../start/">the start page</a> first.</p>'))
+        self.web.answer(BASE + "/en/guide/start", page_html("Start", "<p>Plug it in.</p>"))
+        summary = await self.copies.refresh(SOURCE, self.web)
+        self.assertEqual((summary["updated"], summary["failed"]), (2, {}))
+        self.assertEqual([call["url"] for call in self.web.called(BASE + "/en/guide/setup")], [BASE + "/en/guide/setup/"], "asked for as the sitemap spells it")
+        index = self.copies.index(SOURCE)
+        self.assertEqual(sorted(index.pages), [BASE + "/en/guide/setup", BASE + "/en/guide/start"], "kept under its one spelling")
+        self.assertEqual(index.page_sections(BASE + "/en/guide/setup")[0].text, "Read the start page (/en/guide/start/) first.")
+        self.assertEqual(index.page_url("/en/guide/start/"), BASE + "/en/guide/start")
+        self.assertEqual((await self.copies.refresh(SOURCE, self.web))["unchanged"], 2, "the second update knows the pages it has")
 
     async def test_a_page_gone_from_the_sitemap_leaves_the_copy(self):
         await self.copies.refresh(SOURCE, self.web)
@@ -550,6 +590,18 @@ class CrawlCopyTest(CopyCase):
         self.assertEqual(self.web.called(DOCS + "/guide/private"), [], "robots.txt keeps the bot out")
         self.assertEqual(self.web.called(DOCS + "/guide/logo.png"), [])
         self.assertEqual(self.copies.index(GUIDE).search("flow test")[0].page_title, "Calibration")
+
+    async def test_a_start_page_typed_without_its_closing_slash_is_crawled_whole(self):
+        # The site answers /docs with the page at https://.../docs/, where "setup/" means /docs/setup/. Read from /docs it means /setup/, which is
+        # outside the source, so the copy held the start page alone.
+        typed = Source("http://help.example.org/docs", kind=CRAWL, prefix="/docs")
+        for path, title, body in (("/docs", "Docs", '<p>Start with <a href="setup/">setup</a>.</p>'), ("/docs/setup/", "Setup", '<p>Plug it in, then <a href="../">go back</a>.</p>')):
+            self.web.answer("http://help.example.org" + path, Reply(200, docs_page(title, body).encode(), {}, "https://help.example.org" + path.rstrip("/") + "/"))
+        summary = await self.copies.refresh(typed, self.web)
+        self.assertTrue(summary["ok"], summary)
+        index = self.copies.index(typed)
+        self.assertEqual(sorted(index.pages), ["http://help.example.org/docs", "http://help.example.org/docs/setup"])
+        self.assertEqual(index.page_sections("http://help.example.org/docs")[0].text, "Start with setup (/docs/setup/).")
 
     async def test_a_crawled_page_that_cant_be_read_is_counted_and_the_crawl_goes_on(self):
         real = wiki.page_links

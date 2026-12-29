@@ -208,12 +208,32 @@ class RoundsTest(LoopCase):
     async def test_with_two_sources_each_passage_names_its_own(self):
         docs = WikiIndex([("https://docs.example.org/nozzle-wear", "Nozzle wear", "A worn nozzle under-extrudes.")], Source("https://docs.example.org/", kind=CRAWL))
         library = Library([Shelf("the Sample Wiki", INDEX), Shelf("the Sample Docs", docs)])
-        self.model.reply(self.model.tool("search_wiki", {"query": "worn nozzle wrench"}), self.model.text("It wears. [S3]"))
+        self.model.reply(self.model.tool("search_wiki", {"query": "worn nozzle wrench"}), self.model.text("It wears. [S2]"))
         answer = await self.ask(library=library)
         results = self.model.tool_results(1)[0]["content"]
         self.assertIn("[S1] Replacing the Nozzle › Steps (the Sample Wiki)\n" + BASE + "/en/nozzle#steps", results)
-        self.assertIn("[S3] Nozzle wear (the Sample Docs)\nhttps://docs.example.org/nozzle-wear", results)
+        self.assertIn("[S2] Nozzle wear (the Sample Docs)\nhttps://docs.example.org/nozzle-wear", results)
         self.assertEqual(answer.sources, [("Nozzle wear", "https://docs.example.org/nozzle-wear")], "the source's name stays out of the link's title")
+
+
+    async def test_with_two_sources_a_search_covers_the_one_the_model_names_or_every_one(self):
+        docs = WikiIndex([("https://docs.example.org/nozzle", "Replacing the Nozzle", "Unscrew the nozzle with the wrench.")], Source("https://docs.example.org/", kind=CRAWL))
+        names = ["the Sample Wiki", "the Sample Docs"]
+        library = Library([Shelf(names[0], INDEX), Shelf(names[1], docs)])
+        search = {"query": "nozzle wrench"}
+        self.model.reply(*(self.model.tool("search_wiki", {**search, "source": source}) for source in (names[1], names[0], prompts.EVERY_SOURCE)), self.model.text("Unscrew it. [S1]"))
+        await self.ask(library=library, tools=prompts.wiki_tools(prompts.SUBJECT, names))
+        found = [{name for name in names if f"({name})" in self.model.tool_results(number)[0]["content"]} for number in (1, 2, 3)]
+        self.assertEqual(found, [{names[1]}, {names[0]}, set(names)])
+        self.assertEqual(library.search("nozzle wrench", only="a source that left"), library.search("nozzle wrench"), "a name no source has searches them all")
+
+    def test_only_a_server_with_more_than_one_source_is_asked_which(self):
+        one = prompts.wiki_tools(prompts.SUBJECT, ["the Sample Wiki"])
+        self.assertEqual(one, prompts.wiki_tools(prompts.SUBJECT))
+        self.assertEqual((list(one[0]["input_schema"]["properties"]), one[0]["input_schema"]["required"]), (["query"], ["query"]))
+        schema = prompts.wiki_tools(prompts.SUBJECT, ["the Sample Wiki", "the Sample Docs"])[0]["input_schema"]
+        self.assertEqual(schema["properties"]["source"]["enum"], ["every source", "the Sample Wiki", "the Sample Docs"])
+        self.assertEqual(schema["required"], ["query", "source"])
 
 
 class ReplyWordsTest(LoopCase):

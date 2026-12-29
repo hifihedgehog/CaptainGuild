@@ -601,7 +601,7 @@ class Answers(Module):
         return prompts.fill(template, {"sources": prompts.names(cited or [row["name"] for row in settings["sources"]])})
 
     def _tools(self, command: str, settings: dict) -> list[dict]:
-        tools = prompts.wiki_tools(self.wording(settings))
+        tools = prompts.wiki_tools(self.wording(settings), [row["name"] for row in settings["sources"]])
         if command in ("brainstorm", "ask"):
             tools.append(prompts.SKETCH_TOOL)
         if command == "ask":

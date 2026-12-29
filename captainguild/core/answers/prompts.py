@@ -8,6 +8,7 @@ own, appended to every command's prompt, and so are the lines under each answer,
 from __future__ import annotations
 
 import re
+from typing import Iterable
 from urllib.parse import urlsplit
 
 # Reply words. A reply that is only one of these isn't posted.
@@ -162,6 +163,9 @@ for _command, _starts in (("how_do_i", "Each passage the tools return"), ("brain
 
 SEARCH_DESCRIPTION = ("Keyword search over {wiki}. Returns the best-matching page sections, each with a source tag, its page title and section heading, "
                       "and its URL. Use the words the wiki would use: {search_hints}. Run more searches with different wording when one misses.")
+EVERY_SOURCE = "every source"
+SOURCE_DESCRIPTION = ("Which source to search. Pick one when the question is about a product or topic only that source covers, since pages from the others "
+                      f'would take up the results. Otherwise pick "{EVERY_SOURCE}".')
 READ_DESCRIPTION = ("Returns the full text of one wiki page, section by section. Pass a URL from a "
                     "search_wiki result. Use it when a search snippet isn't enough for complete steps.")
 
@@ -230,17 +234,23 @@ def fill(template: str, values: dict[str, str]) -> str:
     return _PLACEHOLDER.sub(lambda match: values[match.group(1)] if match.group(1) in values else match.group(0), template)
 
 
-def wiki_tools(values: dict[str, str]) -> list[dict]:
-    """search_wiki and read_wiki_page, worded from the server's settings."""
+def wiki_tools(values: dict[str, str], sources: Iterable[str] = ()) -> list[dict]:
+    """search_wiki and read_wiki_page, worded from the server's settings. On a server with more than one source, each search says which one
+    it covers: two products can have docs with a page on every feature in both, and a search over both gives half its results to the
+    wrong product. The input is required, since a model can leave an optional one out."""
     example = values.get("search_example") or ""
+    inputs: dict[str, dict] = {"query": {"type": "string", "description": f"Search terms, for example: {example}" if example else "Search terms"}}
+    choices = list(dict.fromkeys([EVERY_SOURCE, *sources]))
+    if len(choices) > 2:
+        inputs["source"] = {"type": "string", "enum": choices, "description": SOURCE_DESCRIPTION}
     return [
         {
             "name": "search_wiki",
             "description": fill(SEARCH_DESCRIPTION, values),
             "input_schema": {
                 "type": "object",
-                "properties": {"query": {"type": "string", "description": f"Search terms, for example: {example}" if example else "Search terms"}},
-                "required": ["query"],
+                "properties": inputs,
+                "required": list(inputs),
                 "additionalProperties": False,
             },
             "strict": True,

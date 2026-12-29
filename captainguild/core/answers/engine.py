@@ -144,7 +144,7 @@ def run_wiki_tool(name: str, args: dict, sources: Sources, library: Library) -> 
 def _wiki_tool(name: str, args: dict, sources: Sources, library: Library) -> tuple[str, bool]:
     if name == "search_wiki":
         query = str(args.get("query", "")).strip()
-        hits = library.search(query) if query else []
+        hits = library.search(query, only=str(args.get("source") or "")) if query else []
         if not hits:
             return "No wiki sections matched that search. Try other words or a model code.", False
         return "\n\n".join(sources.passage(section) for section in hits), False
