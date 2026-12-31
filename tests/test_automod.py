@@ -9,7 +9,7 @@ import discord
 
 from captainguild.core.validate import BAN, CHANNEL_MESSAGE, DELETE, DM_OFFENDER, DRAMA, Invalid, KICK, MUTE, TEMPBAN, TEMPMUTE, TIMEOUT, WARN
 from captainguild.modules import moderation as moderation_module
-from captainguild.modules.automod import Automod, DramaView, caps_percent, domain, fold, hosts_in, invite_entry, link_matches, parse_punishment, parse_rate, settings_from_export, word_entry
+from captainguild.modules.automod import Automod, DramaView, caps_percent, domain, fold, invite_entry, link_matches, parse_punishment, parse_rate, settings_from_export, split_domain, word_entry
 from captainguild.modules.moderation import Moderation
 from tests.fakes import BotTest, FakeChannel, FakeMember, FakeMessage, _FakeResponse, new_id
 
@@ -37,11 +37,19 @@ class Helpers(unittest.TestCase):
         self.assertTrue(link_matches("store.test.net", "/en/page", entries))
         self.assertFalse(link_matches("store.test.net", "/de/page", entries))
 
-    def test_hosts_in_sees_through_tricks(self):
-        self.assertEqual(hosts_in("go to https://www.Example.com/a, ok")[0], ("example.com", "/a"))
-        self.assertEqual(hosts_in("https://youtube.com@evil.net/x")[0][0], "evil.net")
-        self.assertEqual(hosts_in("<https://example.com>")[0][0], "example.com")
-        self.assertEqual(hosts_in("no links here. file.txt"), [])
+    def test_a_list_entry_covers_its_own_part_of_a_site(self):
+        def covers(entry, address):
+            return link_matches("example.com", address, [split_domain(domain(entry))])
+
+        for address in ("/docs", "/docs/", "/Docs/a", "//docs//a", "/x/../docs/a", "/d%6Fcs", "/docs?a=b", "/docs#a"):
+            self.assertTrue(covers("https://example.com/docs/", address), address)
+        for address in ("", "/", "/docs2", "/docs-old/a", "/docs/../private", "/a/docs", "/?docs"):
+            self.assertFalse(covers("example.com/docs", address), address)
+        self.assertTrue(covers("example.com/a%20b", "/a%20b/c"))
+        for address in ("/watch?v=abc", "/watch?app=desktop&v=ABC&t=3#x", "/watch?v=%61bc"):
+            self.assertTrue(covers("example.com/watch?v=abc", address), address)
+        for address in ("/watch", "/watch?v=abcd", "/watch?w=abc", "/watch#v=abc"):
+            self.assertFalse(covers("example.com/watch?v=abc", address), address)
 
     def test_caps_counts_letters_only(self):
         self.assertEqual(caps_percent("HELLO there")[0], 50)
@@ -216,8 +224,25 @@ class LinkTest(AutomodBase):
 
     async def test_blacklist_catches_a_site_typed_without_https(self):
         await self.rule("links", mode="blacklist", blacklist=["reddit.com"], rate=[1, 1])
-        self.assertTrue((await self.say("go to reddit.com/r/x")).deleted)
-        self.assertFalse((await self.say("notreddit.community")).deleted)
+        for text in ("go to reddit.com/r/x", "www.reddit.com", "old.reddit.com/r/x", "(reddit.com)"):
+            self.assertTrue((await self.say(text)).deleted, text)
+        for text in ("notreddit.community", "notreddit.com", "reddit.com.example.org", "www.notreddit.com"):
+            self.assertFalse((await self.say(text)).deleted, text)
+
+    async def test_a_site_in_another_alphabet_matches_however_either_is_typed(self):
+        for entry in ("m\u00fcnchen.de", "xn--mnchen-3ya.de"):
+            for mode in ("blacklist", "whitelist"):
+                await self.rule("links", **{"mode": mode, mode: [entry]}, rate=[1, 1])
+                for text in ("https://m\u00fcnchen.de/x", "https://www.M\u00dcNCHEN.de", "https://xn--mnchen-3ya.de/x"):
+                    self.assertEqual((await self.say(text)).deleted, mode == "blacklist", (entry, mode, text))
+                self.assertEqual((await self.say("https://munchen.de")).deleted, mode == "whitelist", (entry, mode))
+
+    async def test_part_of_a_site_on_a_list(self):
+        await self.rule("links", mode="blacklist", blacklist=["example.com/a%20b", "example.com/bad"], rate=[1, 1])
+        for text in ("https://example.com/bad/x", "example.com/bad", "https://example.com/a%20b", "example.com/a%20b", "https://example.com/ok/../bad"):
+            self.assertTrue((await self.say(text)).deleted, text)
+        for text in ("https://example.com/badminton", "example.com/badminton", "https://example.com/bad/../ok", "https://example.com"):
+            self.assertFalse((await self.say(text)).deleted, text)
 
     async def test_whitelist_mode_like_the_old_link_filter(self):
         await self.rule("links", mode="whitelist", whitelist=["example.com", "wiki.test.net/en"], rate=[1, 1])
@@ -226,6 +251,7 @@ class LinkTest(AutomodBase):
         self.assertTrue((await self.say("https://wiki.test.net/de/a")).deleted)
         self.assertTrue((await self.say("https://example.com.evil.net")).deleted)
         self.assertTrue((await self.say("https://example.com@evil.net")).deleted)
+        self.assertTrue((await self.say("https://wiki.test.net/english")).deleted)
         self.assertFalse((await self.say("no links, and file.txt")).deleted)
 
     async def test_no_role_mode(self):
@@ -239,6 +265,11 @@ class LinkTest(AutomodBase):
         await self.rule("links", mode="whitelist", rate=[3, 60])
         self.assertFalse((await self.say("https://a.net https://b.net")).deleted)
         self.assertTrue((await self.say("https://c.net")).deleted)
+
+    async def test_a_link_that_reads_two_ways_counts_once(self):
+        await self.rule("links", mode="whitelist", rate=[2, 60])
+        self.assertFalse((await self.say("https://a.net@b.net/%78")).deleted)
+        self.assertTrue((await self.say("**https://c.net**")).deleted)
 
     async def test_a_zero_rate_never_trips(self):
         await self.rule("links", mode="whitelist", rate=[0, 0])

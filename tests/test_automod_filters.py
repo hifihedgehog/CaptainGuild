@@ -8,7 +8,7 @@ from typing import Any
 import discord
 
 from captainguild.core.validate import BAN, DELETE
-from captainguild.modules.automod import fold, hosts_in, invite_entry
+from captainguild.modules.automod import fold, invite_entry
 from tests.fakes import FakeChannel, FakeMember
 from tests.test_automod import AutomodBase
 from tests.test_moderation_live import LiveBase
@@ -25,14 +25,6 @@ class FoldTest(unittest.TestCase):
         self.assertEqual(fold("bo\u200bat"), "boat")
         self.assertEqual(fold("bo\u200bat", keep_punctuation=True), "boat")
         self.assertEqual(fold("a\u200d$$", keep_punctuation=True), "a$$")
-
-    def test_a_host_named_before_an_at_counts_after_the_real_one(self):
-        self.assertEqual(hosts_in("https://youtube.com@evil.net/x"), [("evil.net", "/x"), ("youtube.com", "/x")])
-        self.assertEqual(hosts_in("https://user:secret@example.com/x"), [("example.com", "/x")])
-
-    def test_a_host_reads_the_way_a_browser_reads_it(self):
-        self.assertEqual(hosts_in("https://www.evil.com./x"), [("evil.com", "/x")])
-        self.assertEqual(hosts_in("https://\uff45\uff56\uff49\uff4c.com/x"), [("evil.com", "/x")])
 
     def test_new_invite_sites_can_be_whitelisted(self):
         self.assertEqual(invite_entry("https://discord.li/AbC"), "AbC")

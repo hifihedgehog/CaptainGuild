@@ -241,6 +241,19 @@ class StoreTest(Base):
         self.assertEqual((await self.logs.stored_message(second.id))["content"], "second")
 
 
+class InvitePostedTest(Base):
+    async def test_it_names_each_invite_the_message_opens(self):
+        await self.turn_on("discord")
+        await self.send("https://discord.gg/first/second and [us](https:/discord.com/invite/third), not discord.me/fourth")
+        entry = self.embeds("Invite posted")[0]
+        self.assertEqual(sorted(entry["fields"][0]["value"].split(", ")), ["first", "second", "third"])
+
+    async def test_other_links_leave_no_entry(self):
+        await self.turn_on("discord")
+        await self.send("https://discord.com/channels/1/2/3 https://example.com/invite/abc")
+        self.assertEqual(self.embeds("Invite posted"), [])
+
+
 class EditTest(Base):
     async def test_edit_entry_looks_like_the_live_one(self):
         message = await self.send("in a god way")

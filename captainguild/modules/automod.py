@@ -16,7 +16,6 @@ from collections import deque
 from re import _parser as regex_parser
 from types import SimpleNamespace
 from typing import Any, Literal
-from urllib.parse import unquote, urlsplit
 
 import discord
 from discord import app_commands
@@ -24,6 +23,7 @@ from discord.ext import commands
 
 from ..core import messages
 from ..core.durations import humanize, parse_duration
+from ..core.links import DISCORD_INVITE_SITES, around_links, decoded, host_name, invites_in, page, sites_in
 from ..core.module import Module, requires
 from ..core.perms import MODULE as COMMANDS_MODULE
 from ..core.perms import Who, evaluate
@@ -91,14 +91,12 @@ SCAN_ORDER = ("honeypot", "invites", "words", "mentions", "links", "caps", "atta
 # The rules that look at what a message says, which an edit can change.
 EDIT_RULES = ("invites", "words", "links", "caps")
 
-DISCORD_INVITE_HOSTS = ("discord.gg", "discord.com/invite", "discordapp.com/invite")
-# Doubled slashes, backslashes and a /#/ all still reach the invite in a browser.
-_INVITE = re.compile(r"(?:https?:[/\\]+)?(?:www\.)?(discord(?:app)?\.com[/\\]+invite|discord\s?\.\s?gg|dsc\.gg|discord\.me|discord\.io|discord\.li|discordy\.com|invite\.gg|disboard\.org[/\\]+server[/\\]+join)(?:/+#)?[/\\]+([a-zA-Z0-9-]+)", re.IGNORECASE)
 _URL = re.compile(r"https?://[^\s<>\"']+", re.IGNORECASE)
 _DOMAIN = re.compile(r"[\w-]+(?:\.[\w-]+)+(?:/\S*)?")
 _MENTION_OR_EMOJI = re.compile(r"<(?:@[!&]?|#|a?:\w+:)\d+>")
 # Whitelist mode keeps out every site not named, and a `www.` address with no scheme still reads as a link to people.
 _BARE_WWW = re.compile(r"(?<![\w.-])www\.[^\s<>\"']+\.[^\s<>\"']{2,}", re.IGNORECASE)
+_ESCAPED_SPACE = re.compile(r"%(?=20|0[9a-d])", re.IGNORECASE)
 _INVITE_ENTRY = re.compile(r"(?:https?://)?(?:www\.)?(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg|discord\.me|discord\.io|discord\.li|discordy\.com|invite\.gg|disboard\.org/server/join)/([\w-]+)/?", re.IGNORECASE)
 
 
@@ -264,8 +262,6 @@ _SPACE_SPLIT = re.compile(r"(\s+)")
 # Discord shows these as formatting, so sh__ip reads as ship.
 _MARKUP = str.maketrans("", "", "_*~|`")
 _SPACED_LETTERS = re.compile(r"(?<!\w)\w(?:\s+\w(?!\w)){3,}")
-# What a browser's host mapping does that NFKC doesn't.
-_HOST_MAP = str.maketrans({"\u3002": ".", "\uff61": ".", "\uff0e": ".", "\u00ad": None})
 
 
 def _read_as_latin(token: str, foreign_words: bool) -> str:
@@ -329,63 +325,39 @@ class Compiled:
         self.short_whole_words = re.compile(rf"(?<!\w)(?:{'|'.join(whole_short)})(?!\w)") if whole_short else None
         self.link_blacklist = [split_domain(item) for item in cfg["links"]["blacklist"]]
         self.link_whitelist = [split_domain(item) for item in cfg["links"]["whitelist"]]
-        hosts = [re.escape(item) for item in cfg["links"]["blacklist"]]
-        self.bare_blacklist = re.compile(rf"(?<![\w.-])(?:{'|'.join(hosts)})(?![\w-]|\.[\w-])", re.IGNORECASE) if hosts else None
+        hosts = [re.escape(as_read(item)) for item in cfg["links"]["blacklist"]]
+        self.bare_blacklist = re.compile(rf"(?<![\w.-])(?:[\w-]+\.)*(?:{'|'.join(hosts)})(?![\w-]|\.[\w-])", re.IGNORECASE) if hosts else None
         self.invite_whitelist = {item.lower() for item in cfg["invites"]["whitelist"]}
 
 
+def as_read(text_: str) -> str:
+    """Text the way people read an address in it: percent escapes undone and backslashes gone. An escaped space stays, so that nothing after it reads as a link of its own."""
+    return decoded(_ESCAPED_SPACE.sub("%25", text_)).replace("\\", "")
+
+
 def split_domain(entry: str) -> tuple[str, str]:
-    host, _, path = entry.partition("/")
-    return host, "/" + path if path else ""
+    """A list entry as the site it names and the part of that site it covers."""
+    host, _, part = entry.partition("/")
+    return host_name(host) or host, "/" + part if part else ""
 
 
-def link_matches(host: str, path: str, entries: list[tuple[str, str]]) -> bool:
-    """Whether a link sits under one of these. A subdomain counts, but example.com.evil.net doesn't count as example.com."""
-    for entry_host, entry_path in entries:
-        if (host == entry_host or host.endswith("." + entry_host)) and path.startswith(entry_path):
+def page_and_query(address: str) -> tuple[str, set[str]]:
+    """The page behind what follows a site's name, and each thing asked for after a ?. A list doesn't tell capitals apart."""
+    path, _, query = address.partition("#")[0].partition("?")
+    return page(path).lower(), {decoded(asked).lower() for asked in query.split("&") if asked}
+
+
+def link_matches(host: str, address: str, entries: list[tuple[str, str]]) -> bool:
+    """Whether a link sits under one of these. A subdomain counts, but example.com.evil.net doesn't count as example.com, and example.com/docs2 isn't under example.com/docs."""
+    for entry_host, part in entries:
+        if host != entry_host and not host.endswith("." + entry_host):
+            continue
+        if not part:
+            return True
+        (wanted, needed), (opened, asked) = page_and_query(part), page_and_query(address)
+        if f"{opened}/".startswith(f"{wanted}/") and needed <= asked:
             return True
     return False
-
-
-def decoded(body: str) -> str:
-    """Percent escapes undone, since a browser undoes them and a filter has to read what it reads."""
-    return unicodedata.normalize("NFC", unquote(body))
-
-
-def unmasked(text_: str) -> str:
-    """Text with a host's disguises taken off: full-width letters, other alphabets' full stops, soft hyphens."""
-    return unicodedata.normalize("NFKC", text_).translate(_HOST_MAP)
-
-
-def _plain_host(host: str) -> str:
-    """How a browser reads a host: full-width letters are plain ones, other full stops are dots, invisible characters are gone, and a trailing dot changes nothing.
-
-    A site with real letters from another alphabet keeps them, because that's how a person types it on a list."""
-    plain = unmasked(host).rstrip(".")
-    try:
-        ascii_form = plain.encode("idna").decode()
-    except UnicodeError:
-        ascii_form = None
-    if ascii_form is not None and "xn--" not in ascii_form:
-        plain = ascii_form
-    return re.sub(r"^www\.", "", plain)
-
-
-def hosts_in(body: str) -> list[tuple[str, str]]:
-    found = []
-    for url in _URL.findall(body):
-        try:
-            parts = urlsplit(url.rstrip(").,>"))
-            host = (parts.hostname or "").lower()
-            before_at = (parts.username or "").lower()
-        except ValueError:
-            continue
-        if host:
-            found.append((_plain_host(host), parts.path.lower()))
-        # A site named before an @ counts too. With a backslash in front of the @, a browser goes there instead.
-        if "." in before_at:
-            found.append((_plain_host(before_at), parts.path.lower()))
-    return found
 
 
 def caps_percent(body: str) -> tuple[int, int]:
@@ -727,31 +699,22 @@ class Automod(Module):
         """The first invite to anywhere but this server, unless the whitelist names it. A code nobody has looked up lately spends one of a few lookups, and past those it counts as foreign."""
         whitelist = compiled.invite_whitelist
         vanity = (getattr(guild, "vanity_url_code", None) or "").lower()
-        # Discord's markdown hides a backslash in front of a dot. The pattern already takes one where a slash goes.
-        plain = decoded(body).replace("\\.", ".")
-        bare = unmasked(plain)
-        seen: set[tuple[str, str]] = set()
         lookups = 0
-        for source in (plain, bare) if bare != plain else (plain,):
-            for match in _INVITE.finditer(source):
-                host, code = re.sub(r"[/\\]+", "/", re.sub(r"\s", "", match.group(1))).lower(), match.group(2)
-                if (host, code) in seen:
+        for site, code, shown in invites_in(body):
+            if code.lower() in whitelist:
+                continue
+            # Other invite sites redirect somewhere only they know, so those can't be checked and always count.
+            if site in DISCORD_INVITE_SITES:
+                if code.lower() == vanity:
                     continue
-                seen.add((host, code))
-                if code.lower() in whitelist:
+                if not self._invite_known(code):
+                    lookups += 1
+                    if lookups > INVITE_LOOKUPS_PER_MESSAGE:
+                        return shown
+                server, alive = await self._invite_guild(code)
+                if not alive or server == guild.id or (server is not None and str(server) in whitelist):
                     continue
-                # Other invite sites redirect somewhere only they know, so those can't be checked and always count.
-                if host in DISCORD_INVITE_HOSTS:
-                    if code.lower() == vanity:
-                        continue
-                    if not self._invite_known(code):
-                        lookups += 1
-                        if lookups > INVITE_LOOKUPS_PER_MESSAGE:
-                            return match.group(0)
-                    server, alive = await self._invite_guild(code)
-                    if not alive or server == guild.id or (server is not None and str(server) in whitelist):
-                        continue
-                return match.group(0)
+            return shown
         return None
 
     def _invite_known(self, code: str) -> bool:
@@ -838,27 +801,26 @@ class Automod(Module):
         return await self.word_problem(member, text) or await self.link_problem(member, text)
 
     def _bad_link(self, compiled: Compiled, member: Any, body: str, rule: dict) -> tuple[int, str | None]:
-        """How many links in this message count against the member, and the first of them. Backslashes go first, since Discord's markdown hides them."""
-        body = decoded(body).replace("\\", "")
-        hosts = hosts_in(body)
-        mode = rule["mode"]
-        if mode == "blacklist":
-            bad = [item for item in hosts if link_matches(item[0], item[1], compiled.link_blacklist)]
-            # A blacklisted site typed without https:// isn't a link to Discord, and it's still the thing the server asked to keep out.
-            if not bad and compiled.bare_blacklist is not None:
-                found = compiled.bare_blacklist.search(_URL.sub(" ", body))
-                if found:
-                    return 1, found.group(0)
-        else:
-            if mode == "no_role" and len(member.roles) > 1:
-                return 0, None
-            bad = [item for item in [*hosts, *self._bare_www_hosts(body)] if not link_matches(item[0], item[1], compiled.link_whitelist)]
-        return len(bad), (bad[0][0] + bad[0][1]) if bad else None
+        """How many links in this message count against the member, and the first of them."""
+        blocks = rule["mode"] == "blacklist"
+        if rule["mode"] == "no_role" and len(member.roles) > 1:
+            return 0, None
+        entries = compiled.link_blacklist if blocks else compiled.link_whitelist
 
-    @staticmethod
-    def _bare_www_hosts(body: str) -> list[tuple[str, str]]:
-        """`www.` addresses with no scheme, read the way hosts_in reads a link."""
-        return hosts_in(" ".join(f"https://{found}" for found in _BARE_WWW.findall(_URL.sub(" ", body))))
+        def against(text: str) -> list[tuple[str, str]]:
+            bad = ([site for site in link if link_matches(*site, entries) is blocks] for link in sites_in(text))
+            return [sites[0] for sites in bad if sites]
+
+        # An address with percent escapes or backslashes in the wrong place isn't a link to Discord, and people read it as one.
+        typed = as_read(body)
+        bad = max(against(body), against(typed), key=len)
+        plain = around_links(typed)
+        if not blocks:
+            bad += against(" ".join(f"https://{found}" for found in _BARE_WWW.findall(plain)))
+        # A blacklisted site typed without https:// isn't a link to Discord, and it's still the thing the server asked to keep out.
+        elif not bad and compiled.bare_blacklist is not None and (found := compiled.bare_blacklist.search(plain)):
+            return 1, found.group(0)
+        return len(bad), bad[0][0] + page_and_query(bad[0][1])[0] if bad else None
 
     # ---- the message path ----
 

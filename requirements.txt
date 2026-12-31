@@ -4,6 +4,7 @@ aiosqlite>=0.22,<1
 sqlcipher3-wheels==0.5.7
 python-dotenv>=1.2.2,<2
 yarl>=1.25,<2
+idna>=3.10,<4
 cryptography==50.0.0
 pillow>=11,<14
 feedparser>=6.0.11,<7

@@ -29,6 +29,7 @@ from discord.ext import commands
 from ..core import access, messages
 from ..core.context import unused_words
 from ..core.durations import humanize, parse_duration, split_leading_duration
+from ..core.links import links_in
 from ..core.members import _looks_whole, find_member, whole_member_list
 from ..core.module import Module, requires
 from ..core.ops import OpsError
@@ -144,7 +145,6 @@ _ID_WORD = re.compile(r"<@!?(\d{15,21})>|(\d{15,21})")
 _CHANNEL_WORD = re.compile(r"<#\d{15,21}>|\d{15,21}")
 _LENGTH_START = re.compile(r"\.?\d")
 _CUSTOM_EMOJI = re.compile(r"<a?:\w+:\d+>")
-_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
 _LIKE_ESCAPE = str.maketrans({"\\": "\\\\", "%": "\\%", "_": "\\_"})
 _FILTER_WORD = re.compile(r"([a-z-]+):(.*)", re.DOTALL)
 FILTER_NAMES = ("joined", "created", "name", "contains", "channel", "search", "after", "noavatar", "noroles", "raid", "reason")
@@ -388,7 +388,7 @@ def _fits(field: Field, value: Any) -> bool:
 
 
 def _purge_links(message: Any) -> bool:
-    return bool(_LINK.search(message.content or ""))
+    return bool(links_in(message.content or ""))
 
 
 def _purge_emoji(message: Any) -> bool:

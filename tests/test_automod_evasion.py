@@ -8,7 +8,7 @@ from unittest import mock
 import discord
 
 from captainguild.core.validate import BAN, DELETE, DM_OFFENDER, KICK, TEMPMUTE, WARN
-from captainguild.modules.automod import Automod, fold, hosts_in, split_words
+from captainguild.modules.automod import Automod, fold, split_words
 from captainguild.modules.logs import Logs
 from captainguild.modules.moderation import Moderation
 from tests.fakes import FakeChannel, FakeMember, _FakeResponse, new_id
@@ -114,16 +114,6 @@ class DisguisedHostTest(AutomodBase):
         for text in self.FORMS:
             self.assertTrue((await self.say(text)).deleted, ascii(text))
 
-    def test_a_host_reads_the_way_a_browser_reads_it(self):
-        for text in ("https://evil\u3002com/x", "https://ev\xadil.com/x", "https://evil\uff0ecom/x", "https://ev\u200bil.com/x"):
-            self.assertEqual(hosts_in(text)[0][0], "evil.com", ascii(text))
-
-    def test_a_host_too_long_to_convert_still_loses_its_disguise(self):
-        self.assertEqual(hosts_in("https://" + "a" * 70 + "\u3002com/x")[0][0], "a" * 70 + ".com")
-
-    def test_a_host_it_cant_convert_keeps_its_letters(self):
-        self.assertEqual(hosts_in("https://m\u00fcnchen.de/x")[0][0], "m\u00fcnchen.de")
-
     async def test_a_blacklisted_host_in_a_disguise_counts(self):
         await self.rule("links", mode="blacklist", blacklist=["evil.com"], punishment=DELETE_ONLY)
         self.assertTrue((await self.say("https://evil\u3002com/x")).deleted)
@@ -131,6 +121,47 @@ class DisguisedHostTest(AutomodBase):
     async def test_the_old_invite_site_with_a_php_path_counts(self):
         await self.rule("invites", punishment=DELETE_ONLY)
         self.assertTrue((await self.say("https://discordy.com/server.php?id=1")).deleted)
+
+
+class InviteBehindAnotherTest(AutomodBase):
+    """An allowed invite in an address doesn't cover the one that the address really opens."""
+
+    async def asyncSetUp(self) -> None:
+        await super().asyncSetUp()
+        self.fetch_invite.side_effect = lambda code, **options: SimpleNamespace(guild=SimpleNamespace(id=self.guild.id if code == "home" else new_id()))
+
+    async def test_behind_this_servers_own_and_a_whitelisted_one(self):
+        await self.rule("invites", whitelist=["friend"], punishment=DELETE_ONLY)
+        for allowed in ("home", "friend"):
+            for text in (f"https://discord.gg/{allowed}", f"[us](https://discord.gg/{allowed})|[Twitch](https://twitch.tv/other)", f"https://discord.gg/{allowed}?event=1", f"https://discord.com/invite/{allowed}/"):
+                self.assertFalse((await self.say(text)).deleted, text)
+            for text in (
+                f"https://discord.gg/{allowed}/other", f"discord.gg/{allowed}/other", f"https://discord.gg/{allowed}//other/", f"[us](https:/discord.gg/{allowed}/../other)", f"<https://discord.gg/{allowed}/\nother>",
+                f"||https://discord.gg/x/other||/{allowed}", f"\\[us](https://discord.gg/{allowed})/other", f"https://example.com/?to=https://discord.gg/{allowed}/other", f"https://discord.gg/{allowed} <discord://-/invite/other>",
+            ):
+                self.assertTrue((await self.say(text)).deleted, text)
+
+    async def test_the_log_shows_the_invite_that_counted(self):
+        await self.rule("invites", punishment=DELETE_ONLY)
+        await self.say("https://discord.gg/home/other")
+        self.assertIn("https://discord.gg/other", self.logged()[0]["description"])
+
+
+class LinkInAnyFormTest(AutomodBase):
+    FORMS = ("[a](https:/evil.com/x)", "<https:/\\evil.com>", "<https://ev\nil.com>", "https://good.net/\n> <https:/evil.com>", "https://good.net/[a b](https://evil.com)", "*https://evil.com*.good.net/", "https://good.net/a https://evil.com")
+
+    async def test_a_blacklisted_site(self):
+        await self.rule("links", mode="blacklist", blacklist=["evil.com"], punishment=DELETE_ONLY)
+        for text in (*self.FORMS, "[a](https://good.net)evil.com", "||https://good.net||evil.com"):
+            self.assertTrue((await self.say(text)).deleted, ascii(text))
+        self.assertFalse((await self.say("https://good.net/evil.com")).deleted)
+
+    async def test_a_site_that_isnt_whitelisted(self):
+        await self.rule("links", mode="whitelist", whitelist=["good.net"], punishment=DELETE_ONLY)
+        for text in (*self.FORMS, "[a](https://good.net)www.evil.com"):
+            self.assertTrue((await self.say(text)).deleted, ascii(text))
+        for text in ("[a](https:/good.net/x)", "<https:/\\good.net>", "*https://good.net*", "https://good.net/a_b_c?d=e, https://www.good.net", "[a](https://good.net)|[b](https://sub.good.net)"):
+            self.assertFalse((await self.say(text)).deleted, ascii(text))
 
 
 class WhitelistBareHostTest(AutomodBase):

@@ -48,6 +48,7 @@ Pinned in `requirements.lock`, and not part of this repository.
 | [feedparser-sgmllib](https://github.com/python-syndication/feedparser-sgmllib) | PSF 2.0 |
 | [python-dotenv](https://github.com/theskumar/python-dotenv) | BSD 3-Clause |
 | [yarl](https://github.com/aio-libs/yarl) | Apache 2.0 |
+| [idna](https://github.com/kjd/idna) | BSD 3-Clause |
 | [anthropic](https://github.com/anthropics/anthropic-sdk-python) | Apache 2.0. Code merged before its version 2.0 is also under MIT |
 | [Beautiful Soup](https://www.crummy.com/software/BeautifulSoup/) (beautifulsoup4) | MIT |
 | [soupsieve](https://github.com/facelessuser/soupsieve) | MIT |

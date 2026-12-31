@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import re
 import time
 from typing import Any, Callable, Literal
 
@@ -15,6 +14,7 @@ from discord.ext import commands
 from ..core import access
 from ..core.context import unused_words
 from ..core.durations import Duration, humanize
+from ..core.links import invites_in, links_in
 from ..core.module import Module, requires
 from ..core.validate import ValidationError, choice, integer
 from ..web.api import ApiError
@@ -38,9 +38,6 @@ REFUSED = "Discord refused part of the last purge. Check the bot's Manage Messag
 STOPPED = "Discord stopped the last purge partway. What's left goes on the next run."
 BROKE = "The last purge hit an error. The bot's log has the details."
 
-_LINK = re.compile(r"https?://\S+", re.IGNORECASE)
-_INVITE = re.compile(r"(?:discord(?:app)?\.com/invite|discord\.gg|dsc\.gg)/[\w-]+", re.IGNORECASE)
-
 
 def wanted_check(message_type: str) -> Callable[[Any], bool]:
     """Which messages this kind of purge takes. Pinned messages always stay, since a channel's pins are there on purpose."""
@@ -48,8 +45,8 @@ def wanted_check(message_type: str) -> Callable[[Any], bool]:
         "all": lambda m: True,
         "humans": lambda m: not m.author.bot,
         "bots": lambda m: m.author.bot,
-        "links": lambda m: bool(_LINK.search(m.content or "")),
-        "invites": lambda m: bool(_INVITE.search(m.content or "")),
+        "links": lambda m: bool(links_in(m.content or "")),
+        "invites": lambda m: bool(invites_in(m.content or "")),
         "attachments": lambda m: bool(m.attachments),
     }
     check = checks[message_type]

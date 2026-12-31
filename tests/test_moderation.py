@@ -1328,6 +1328,7 @@ class PurgeTest(ModBase):
     async def test_each_kind_picks_the_right_messages(self):
         plain = self.post(self.member, "hello")
         link = self.post(self.member, "see https://example.com")
+        named = self.post(self.member, "[here](https:/example.com)")
         emoji = self.post(self.member, "hi <:party:123456789012345678>")
         image = self.post(self.member, "", attachments=[SimpleNamespace(filename="a.png")])
         embed = self.post(self.other_bot, "", embed=discord.Embed(title="x"))
@@ -1342,7 +1343,7 @@ class PurgeTest(ModBase):
             self.room.sent[:] = start
             return gone
 
-        self.assertEqual(await remaining(self.cog_.purge_links, 50), [link])
+        self.assertEqual(await remaining(self.cog_.purge_links, 50), [link, named])
         self.assertEqual(await remaining(self.cog_.purge_emoji, 50), [emoji])
         self.assertEqual(await remaining(self.cog_.purge_files, 50), [image])
         self.assertEqual(set(await remaining(self.cog_.purge_images, 50)), {image, embed})
@@ -1350,7 +1351,7 @@ class PurgeTest(ModBase):
         self.assertEqual(await remaining(self.cog_.purge_mentions, 50), [ping])
         self.assertEqual(set(await remaining(self.cog_.purge_bot, 50)), {embed, bot_text})
         self.assertEqual(set(await remaining(self.cog_.purge_bot, 50, prefix="!")), {embed, bot_text, prefixed})
-        self.assertEqual(set(await remaining(self.cog_.purge_human, 50)), {plain, link, emoji, image, ping, prefixed})
+        self.assertEqual(set(await remaining(self.cog_.purge_human, 50)), {plain, link, named, emoji, image, ping, prefixed})
         self.assertEqual(await remaining(self.cog_.purge_contains, substring="HELLO", search=50), [plain])
         self.assertEqual(set(await remaining(self.cog_.purge_user, self.other_bot, 50)), {embed, bot_text})
 

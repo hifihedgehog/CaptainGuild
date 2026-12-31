@@ -35,6 +35,7 @@ from discord.ext import commands
 
 from ..core import access
 from ..core.durations import humanize, ordinal
+from ..core.links import DISCORD_INVITE_SITES, invites_in
 from ..core.messages import DESCRIPTION_MAX, FIELD_NAME_MAX, FIELD_VALUE_MAX, FIELDS_MAX, FOOTER_MAX, TITLE_MAX, TOTAL_MAX, embed_size
 from ..core.module import Module, requires
 from ..core.ops import OpsError, upload_limit
@@ -83,7 +84,6 @@ CODE_BYTES = 64 * 1024
 
 CDN_HOSTS = {"cdn.discordapp.com", "media.discordapp.net"}
 IMAGE_SUFFIX = re.compile(r"\.(?:png|jpe?g|gif|webp)$", re.IGNORECASE)
-INVITE_LINK = re.compile(r"(?:https?://)?(?:www\.)?(?:discord(?:app)?\.com/invite|discord\.gg)/([A-Za-z0-9-]+)", re.IGNORECASE)
 MENTION = re.compile(r"<(#|@!?|@&)(\d{15,21})>")
 
 Actions = discord.AuditLogAction
@@ -1240,7 +1240,7 @@ class Logs(Module):
         cfg = self.cfg(message.guild.id)
         if "discord" not in cfg["events"] or not message.content:
             return
-        codes = list(dict.fromkeys(INVITE_LINK.findall(message.content)))
+        codes = list(dict.fromkeys(code for site, code, _ in invites_in(message.content) if site in DISCORD_INVITE_SITES))
         if not codes or message.author.id in cfg["ignored_members"] or self._place_ignored(cfg, message.guild, message.channel.id):
             return
         embed = make_embed(

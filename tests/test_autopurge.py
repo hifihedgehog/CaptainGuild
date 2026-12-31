@@ -61,6 +61,18 @@ class TypeTest(AutoPurgeBase):
             check = wanted_check(kind)
             self.assertEqual({name for name, m in everything.items() if check(m)}, expected, kind)
 
+    def test_links_and_invites_in_any_form(self):
+        def takes(kind, content):
+            return wanted_check(kind)(SimpleNamespace(author=SimpleNamespace(bot=False), content=content, attachments=[], pinned=False))
+
+        for text in ("https://example.com", "HTTPS://EXAMPLE.COM", "[a](https:/example.com)", "<https:/\\example.com>"):
+            self.assertTrue(takes("links", text), text)
+        for text in ("discord.gg/abc", "https://discord.com//invite/abc", "[a](https:/discord.gg/abc)", "discord.me/abc", "https://discord.li/abc"):
+            self.assertTrue(takes("invites", text), text)
+        for text in ("example.com", "https://", "discord.gg", "", None):
+            self.assertFalse(takes("links", text), text)
+            self.assertFalse(takes("invites", text), text)
+
 
 class TimerTest(AutoPurgeBase):
     async def test_a_listed_channel_is_purged_and_goes_again(self):
