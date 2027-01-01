@@ -512,6 +512,20 @@ class DeletedImageTest(Base):
         self.assertNotIn("image", embed)
         self.assertEqual(embed["fields"][0]["value"], "gone.png\n1 image could no longer be fetched.")
 
+    async def test_a_copy_too_big_to_upload_is_left_out_and_the_entry_still_goes(self):
+        """The proxy's copy can be about three times the size of the file it stands in for, and Discord refuses an entry whose files are over its limit."""
+        half = upload_limit(self.guild) // 2 + 1
+
+        async def download(item):
+            return b"x" if item["filename"] == "small.png" else bytes(half)
+
+        self.logs._download = download
+        message = await self.send("look", attachments=[attachment("a.webp"), attachment("b.webp"), attachment("small.png")])
+        await self.delete(message.id)
+        _, embed, files = self.posted[0]
+        self.assertEqual([file.filename for file in files], ["a.webp", "small.png"])
+        self.assertEqual(embed["fields"][0]["value"], "a.webp\nb.webp\nsmall.png\n1 image could no longer be fetched.")
+
     async def test_only_images_and_only_a_few_and_only_what_fits(self):
         files = [attachment(f"{n}.png") for n in range(6)]
         message = await self.send("many", attachments=[attachment("clip.mp4", content_type="video/mp4"), attachment("huge.png", size=upload_limit(self.guild) + 1), *files])
@@ -601,7 +615,22 @@ class DownloadTest(Base):
 
         self.bot.http.get_from_cdn = fetch
         self.assertIsNone(await self.logs._download({"filename": "a.png", "url": "https://cdn.discordapp.com/a.png", "proxy_url": "https://media.discordapp.net/a.png"}))
-        self.assertEqual(len(calls), 2)
+        self.assertEqual(calls, ["https://cdn.discordapp.com/a.png", "https://media.discordapp.net/a.png?animated=true"])
+
+    async def test_a_proxy_copy_of_an_animation_has_every_frame(self):
+        """The proxy sends the first frame alone unless asked, and on 2027-01-01 that logged a scam's pictures as blanks."""
+        calls = []
+
+        async def fetch(url):
+            calls.append(url)
+            if "cdn.discordapp.com" in url:
+                raise discord.NotFound(SimpleNamespace(status=404, reason="gone"), "gone")
+            return b"both frames"
+
+        self.bot.http.get_from_cdn = fetch
+        signed = "https://media.discordapp.net/attachments/1/2/a.webp?ex=a&is=b&hm=c"
+        self.assertEqual(await self.logs._download({"filename": "a.webp", "url": "https://cdn.discordapp.com/attachments/1/2/a.webp", "proxy_url": signed}), b"both frames")
+        self.assertEqual(calls[-1], signed + "&animated=true")
 
 
 class PurgeTest(Base):

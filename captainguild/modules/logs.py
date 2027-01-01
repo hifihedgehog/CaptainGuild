@@ -479,6 +479,11 @@ def is_image(attachment: dict) -> bool:
     return kind.startswith("image/") or (not kind and bool(IMAGE_SUFFIX.search(attachment.get("filename") or "")))
 
 
+def whole_animation(url: str | None) -> str | None:
+    """Discord's media proxy sends an animated WebP's first frame alone unless it's asked for all of them, and a scam made to get past scanners opens on a blank one. Other files come back the same."""
+    return f"{url}{'&' if '?' in url else '?'}animated=true" if url else url
+
+
 def upload_name(filename: str, taken: set[str]) -> str:
     """A name Discord keeps as it is, so attachment:// finds the file. Discord only keeps ASCII letters, digits, dashes, dots and underscores. Names on one message can repeat."""
     name = re.sub(r"[^A-Za-z0-9_.-]", "_", filename or "image") or "image"
@@ -1331,7 +1336,7 @@ class Logs(Module):
                 self._copies_coming += 1
                 self._copy_bytes_coming += room
                 # Discord stops serving a deleted file soon after, so this starts before anything else waits.
-                copying = asyncio.ensure_future(self._copy_images(chosen))
+                copying = asyncio.ensure_future(self._copy_images(chosen, upload_limit(guild)))
         try:
             who = await self._who_deleted(guild, known["author_id"] if known else None, payload.channel_id, arrived)
             images = await copying if copying is not None else []
@@ -1424,13 +1429,19 @@ class Logs(Module):
             return []
         return chosen
 
-    async def _copy_images(self, chosen: list[dict]) -> list[discord.File]:
+    async def _copy_images(self, chosen: list[dict], limit: int) -> list[discord.File]:
+        """The proxy's copy can be about three times the size of the file it stands in for. One that no longer fits is left out, because Discord would refuse the whole entry."""
         blobs = await asyncio.gather(*(self._download(attachment) for attachment in chosen))
         taken: set[str] = set()
-        return [discord.File(io.BytesIO(blob), filename=upload_name(attachment["filename"], taken)) for attachment, blob in zip(chosen, blobs) if blob]
+        images, total = [], 0
+        for attachment, blob in zip(chosen, blobs):
+            if blob and total + len(blob) <= limit:
+                images.append(discord.File(io.BytesIO(blob), filename=upload_name(attachment["filename"], taken)))
+                total += len(blob)
+        return images
 
     async def _download(self, attachment: dict) -> bytes | None:
-        for url in (attachment.get("url"), attachment.get("proxy_url")):
+        for url in (attachment.get("url"), whole_animation(attachment.get("proxy_url"))):
             try:
                 # These links come from Discord's own payloads, and a restored backup is the one way a row could say otherwise.
                 if url and urlsplit(url).hostname in CDN_HOSTS:
